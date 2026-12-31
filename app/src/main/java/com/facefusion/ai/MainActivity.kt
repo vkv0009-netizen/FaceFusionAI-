@@ -1123,12 +1123,11 @@ private fun VideoPreview(uri: Uri) {
 
     AndroidView(
         factory = { ctx ->
-            PlayerView(ctx).apply {
-                player = this@apply.player
-                this.player = player
-                useController = true
-            }
-        },
+    PlayerView(ctx).apply {
+        this.player = player
+        useController = true
+    }
+},
         update = {
             it.player = player
         },
