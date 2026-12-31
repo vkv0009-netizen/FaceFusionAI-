@@ -44,6 +44,10 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
     fun loadModels(): List<ModelStatus> {
         close()
 
+        if (!modelDirectory.exists()) {
+            modelDirectory.mkdirs()
+        }
+
         val requiredModels = listOf(
             "det_10g.onnx",
             "w600k_r50.onnx",
@@ -55,9 +59,9 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
 
             if (!file.exists() || file.length() == 0L) {
                 return@map ModelStatus(
-                    name,
-                    false,
-                    error = "Model missing or empty"
+                    name = name,
+                    loaded = false,
+                    error = "Model missing or empty: ${file.name}"
                 )
             }
 
@@ -76,39 +80,39 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
                 sessions[name] = session
 
                 ModelStatus(
-                    name,
-                    true,
-                    describeNodes(session.inputInfo),
-                    describeNodes(session.outputInfo)
+                    name = name,
+                    loaded = true,
+                    inputs = describeNodes(session.inputInfo),
+                    outputs = describeNodes(session.outputInfo)
                 )
+
             } catch (e: Exception) {
                 ModelStatus(
-                    name,
-                    false,
+                    name = name,
+                    loaded = false,
                     error = e.message ?: "ONNX loading failed"
                 )
             }
         }
 
-        // Extract EMAP directly from the original INSwapper model.
         val inswapperFile = File(
             modelDirectory,
             "inswapper_128.onnx"
         )
 
         try {
-            if (!inswapperFile.exists()) {
-                error("inswapper_128.onnx is missing")
+            check(inswapperFile.exists()) {
+                "inswapper_128.onnx is missing"
             }
 
             val extracted = OnnxEmapExtractor.extract(inswapperFile)
 
-            require(extracted.size == 512 * 512) {
-                "Extracted EMAP must contain 262144 values."
+            check(extracted.size == 512 * 512) {
+                "Invalid EMAP size: ${extracted.size}"
             }
 
-            require(extracted.all { it.isFinite() }) {
-                "EMAP contains invalid numerical values."
+            check(extracted.all { it.isFinite() }) {
+                "EMAP contains invalid values"
             }
 
             emap = extracted
@@ -146,8 +150,7 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
             var sum = 0f
 
             for (row in 0 until 512) {
-                sum += embedding[row] *
-                    matrix[row * 512 + column]
+                sum += embedding[row] * matrix[row * 512 + column]
             }
 
             output[column] = sum
@@ -231,9 +234,7 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
         try {
             val imageInputName = session.inputInfo.entries
                 .firstOrNull {
-                    val shape =
-                        (it.value.info as? TensorInfo)?.shape
-
+                    val shape = (it.value.info as? TensorInfo)?.shape
                     shape?.contentEquals(
                         longArrayOf(1, 3, 128, 128)
                     ) == true
@@ -243,9 +244,7 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
 
             val embeddingInputName = session.inputInfo.entries
                 .firstOrNull {
-                    val shape =
-                        (it.value.info as? TensorInfo)?.shape
-
+                    val shape = (it.value.info as? TensorInfo)?.shape
                     shape?.contentEquals(
                         longArrayOf(1, 512)
                     ) == true
@@ -274,7 +273,7 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
                 require(
                     shape.contentEquals(longArrayOf(1, 3, 128, 128))
                 ) {
-                    "Unexpected INSwapper output shape: ${shape.contentToString()}"
+                    "Unexpected output shape: ${shape.contentToString()}"
                 }
 
                 val buffer = outputTensor.floatBuffer
@@ -327,6 +326,7 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
         }
     }
 
+    @Synchronized
     override fun close() {
         sessions.values.forEach {
             try {
