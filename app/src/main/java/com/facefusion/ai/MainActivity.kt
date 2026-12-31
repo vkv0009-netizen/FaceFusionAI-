@@ -891,9 +891,6 @@ private fun FaceFusionApp() {
             )
         }
 
-            )
-
-        }
 
         if (settingsDialog) {
             AlertDialog(
