@@ -8,8 +8,6 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.sqrt
 
@@ -65,8 +63,12 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
 
             try {
                 val options = OrtSession.SessionOptions()
+
                 val session = try {
-                    environment.createSession(file.absolutePath, options)
+                    environment.createSession(
+                        file.absolutePath,
+                        options
+                    )
                 } finally {
                     options.close()
                 }
@@ -88,40 +90,34 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
             }
         }
 
-        val emapFile = File(modelDirectory, "emap.bin")
-        if (emapFile.exists()) {
-            try {
-                emap = loadEmap(emapFile)
-            } catch (e: Exception) {
-                emap = null
+        // Extract EMAP directly from the original INSwapper model.
+        val inswapperFile = File(
+            modelDirectory,
+            "inswapper_128.onnx"
+        )
+
+        try {
+            if (!inswapperFile.exists()) {
+                error("inswapper_128.onnx is missing")
             }
+
+            val extracted = OnnxEmapExtractor.extract(inswapperFile)
+
+            require(extracted.size == 512 * 512) {
+                "Extracted EMAP must contain 262144 values."
+            }
+
+            require(extracted.all { it.isFinite() }) {
+                "EMAP contains invalid numerical values."
+            }
+
+            emap = extracted
+
+        } catch (e: Exception) {
+            emap = null
         }
 
         return statuses
-    }
-
-    private fun loadEmap(file: File): FloatArray {
-        val bytes = file.readBytes()
-        require(bytes.size == 8 + 512 * 512 * 4) {
-            "Invalid emap.bin size. Expected 1,048,584 bytes."
-        }
-
-        val buffer = ByteBuffer.wrap(bytes)
-            .order(ByteOrder.LITTLE_ENDIAN)
-
-        val rows = buffer.int
-        val columns = buffer.int
-
-        require(rows == 512 && columns == 512) {
-            "Invalid EMAP dimensions: ${rows}x$columns"
-        }
-
-        val matrix = FloatArray(512 * 512)
-        for (i in matrix.indices) {
-            matrix[i] = buffer.float
-        }
-
-        return matrix
     }
 
     fun isReady(): Boolean {
@@ -134,10 +130,6 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
 
     fun isEmapReady(): Boolean = emap != null
 
-    /**
-     * Converts a normalized 512-dimensional ArcFace embedding
-     * using the real 512x512 INSwapper EMAP matrix.
-     */
     fun transformEmbedding(embedding: FloatArray): FloatArray {
         require(embedding.size == 512) {
             "Source embedding must contain 512 values."
@@ -145,26 +137,31 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
 
         val matrix = emap
             ?: throw IllegalStateException(
-                "emap.bin is missing or invalid."
+                "EMAP extraction failed. Check inswapper_128.onnx."
             )
 
         val output = FloatArray(512)
 
         for (column in 0 until 512) {
             var sum = 0f
+
             for (row in 0 until 512) {
-                sum += embedding[row] * matrix[row * 512 + column]
+                sum += embedding[row] *
+                    matrix[row * 512 + column]
             }
+
             output[column] = sum
         }
 
         var norm = 0.0
+
         for (value in output) {
             norm += value.toDouble() * value.toDouble()
         }
 
         val length = sqrt(norm).toFloat()
-        require(length > 0f) {
+
+        require(length > 0f && length.isFinite()) {
             "Invalid transformed face embedding."
         }
 
@@ -175,21 +172,15 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
         return output
     }
 
-    /**
-     * Runs INSwapper on an already aligned 128x128 target face.
-     *
-     * sourceEmbedding must be a 512-value ArcFace embedding
-     * generated from an already aligned 112x112 source face.
-     *
-     * Face detection, alignment and final image blending are
-     * separate pipeline stages.
-     */
     fun swapAlignedFace(
         targetAligned: Bitmap,
         sourceEmbedding: FloatArray
     ): Bitmap {
-        require(targetAligned.width == 128 &&
-                targetAligned.height == 128) {
+
+        require(
+            targetAligned.width == 128 &&
+            targetAligned.height == 128
+        ) {
             "Target face must be aligned to 128x128."
         }
 
@@ -207,6 +198,8 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
             pixels, 0, 128, 0, 0, 128, 128
         )
 
+        val planeSize = 128 * 128
+
         for (y in 0 until 128) {
             for (x in 0 until 128) {
                 val pixel = pixels[y * 128 + x]
@@ -215,10 +208,10 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
                 imageInput[index] =
                     ((pixel shr 16) and 0xFF) / 255f
 
-                imageInput[128 * 128 + index] =
+                imageInput[planeSize + index] =
                     ((pixel shr 8) and 0xFF) / 255f
 
-                imageInput[2 * 128 * 128 + index] =
+                imageInput[2 * planeSize + index] =
                     (pixel and 0xFF) / 255f
             }
         }
@@ -238,17 +231,25 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
         try {
             val imageInputName = session.inputInfo.entries
                 .firstOrNull {
-                    val shape = (it.value.info as? TensorInfo)?.shape
-                    shape?.contentEquals(longArrayOf(1, 3, 128, 128)) == true
-                }?.key ?: throw IllegalStateException(
+                    val shape =
+                        (it.value.info as? TensorInfo)?.shape
+
+                    shape?.contentEquals(
+                        longArrayOf(1, 3, 128, 128)
+                    ) == true
+                }?.key ?: error(
                     "Could not identify INSwapper image input."
                 )
 
             val embeddingInputName = session.inputInfo.entries
                 .firstOrNull {
-                    val shape = (it.value.info as? TensorInfo)?.shape
-                    shape?.contentEquals(longArrayOf(1, 512)) == true
-                }?.key ?: throw IllegalStateException(
+                    val shape =
+                        (it.value.info as? TensorInfo)?.shape
+
+                    shape?.contentEquals(
+                        longArrayOf(1, 512)
+                    ) == true
+                }?.key ?: error(
                     "Could not identify INSwapper embedding input."
                 )
 
@@ -258,23 +259,41 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
             )
 
             session.run(inputs).use { result ->
+
                 val outputName = session.outputInfo.keys.first()
-                val outputTensor = result.get(outputName).get() as OnnxTensor
-                val outputBuffer = outputTensor.floatBuffer
-                outputBuffer.rewind()
 
-                val outputBitmap = Bitmap.createBitmap(
-                    128, 128, Bitmap.Config.ARGB_8888
-                )
+                val outputTensor =
+                    result.get(outputName).get() as OnnxTensor
 
-                val outputPixels = IntArray(128 * 128)
+                val outputInfo =
+                    session.outputInfo[outputName]?.info as? TensorInfo
+                        ?: error("Invalid INSwapper output tensor.")
 
-                for (i in outputPixels.indices) {
-                    val r = (outputBuffer.get() * 255f)
+                val shape = outputInfo.shape
+
+                require(
+                    shape.contentEquals(longArrayOf(1, 3, 128, 128))
+                ) {
+                    "Unexpected INSwapper output shape: ${shape.contentToString()}"
+                }
+
+                val buffer = outputTensor.floatBuffer
+                buffer.rewind()
+
+                require(buffer.remaining() >= 3 * planeSize) {
+                    "INSwapper output tensor is incomplete."
+                }
+
+                val outputPixels = IntArray(planeSize)
+
+                for (i in 0 until planeSize) {
+                    val r = (buffer.get(i) * 255f)
                         .toInt().coerceIn(0, 255)
-                    val g = (outputBuffer.get() * 255f)
+
+                    val g = (buffer.get(planeSize + i) * 255f)
                         .toInt().coerceIn(0, 255)
-                    val b = (outputBuffer.get() * 255f)
+
+                    val b = (buffer.get(2 * planeSize + i) * 255f)
                         .toInt().coerceIn(0, 255)
 
                     outputPixels[i] =
@@ -283,12 +302,25 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
                         (g shl 8) or b
                 }
 
+                val outputBitmap = Bitmap.createBitmap(
+                    128,
+                    128,
+                    Bitmap.Config.ARGB_8888
+                )
+
                 outputBitmap.setPixels(
-                    outputPixels, 0, 128, 0, 0, 128, 128
+                    outputPixels,
+                    0,
+                    128,
+                    0,
+                    0,
+                    128,
+                    128
                 )
 
                 return outputBitmap
             }
+
         } finally {
             imageTensor.close()
             embeddingTensor.close()
