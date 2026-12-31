@@ -54,7 +54,13 @@ public class ModelDownloader {
      * Get the file path for a model, downloading if necessary with resumption and retries
      */
     public File getModelFile(String modelName) throws Exception {
-        File modelFile = new File(context.getFilesDir(), modelName);
+        File modelDirectory = new File(context.getFilesDir(), "models");
+
+if (!modelDirectory.exists()) {
+    modelDirectory.mkdirs();
+}
+
+File modelFile = new File(modelDirectory, modelName);
         
         if (modelFile.exists() && modelFile.length() > 0) {
             long minExpectedSize = getMinExpectedSize(modelName);
