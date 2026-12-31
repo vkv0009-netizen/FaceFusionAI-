@@ -1474,11 +1474,7 @@ private fun MediaCard(
     }
 }
 
-@Composable
-private fun VideoPreview(uri: Uri) {
-    val context = LocalContext.current
-
-    @Composable
+ @Composable
 private fun VideoPreview(uri: Uri) {
     val context = LocalContext.current
 
