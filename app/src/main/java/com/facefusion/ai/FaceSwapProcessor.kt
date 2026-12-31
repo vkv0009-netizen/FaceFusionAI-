@@ -58,10 +58,10 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
             }
 
             if (!engine.isEmapReady()) {
-                return ProcessingResult(
-                    false,
-                    message = "EMAP extraction failed from inswapper_128.onnx. The INSwapper model cannot perform face swapping without EMAP."
-                )
+    return ProcessingResult(
+        false,
+        message = "EMAP extraction failed: ${engine.getEmapError()}"
+    )
             }
 
             if (!detector.isLoaded()) {
