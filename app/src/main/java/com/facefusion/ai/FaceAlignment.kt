@@ -48,17 +48,12 @@ object FaceAlignment {
             Bitmap.Config.ARGB_8888
         )
 
-        val inverse = Matrix()
-        check(transform.invert(inverse)) {
-            "Could not invert face alignment transform."
-        }
-
         val canvas = Canvas(output)
         val paint = Paint(
             Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
         )
 
-        canvas.drawBitmap(source, inverse, paint)
+        canvas.drawBitmap(source, transform, paint)
 
         return output
     }
