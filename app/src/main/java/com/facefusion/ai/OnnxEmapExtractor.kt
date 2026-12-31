@@ -1,3 +1,4 @@
+
 package com.facefusion.ai
 
 import java.io.File
@@ -17,7 +18,7 @@ object OnnxEmapExtractor {
 
     private data class Tensor(
         val dims: List<Long>,
-        val name: String,
+        val dataType: Long,
         val rawStart: Long?,
         val rawLength: Long,
         val floats: List<Pair<Long, Long>>
@@ -48,13 +49,17 @@ object OnnxEmapExtractor {
             val graphRange = graph
                 ?: error("ONNX graph was not found.")
 
-            val tensor = findEmap(
+            val tensor = findLastEmap(
                 f,
                 graphRange.first,
                 graphRange.second
             ) ?: error(
-                "EMAP initializer (512x512) was not found."
+                "No 512x512 EMAP matrix was found in ONNX initializers."
             )
+
+            require(tensor.dataType == 1L) {
+                "EMAP is not a FLOAT32 tensor. Data type: ${tensor.dataType}"
+            }
 
             val count = 512 * 512
 
@@ -105,12 +110,14 @@ object OnnxEmapExtractor {
         }
     }
 
-    private fun findEmap(
+    private fun findLastEmap(
         f: RandomAccessFile,
         start: Long,
         end: Long
     ): Tensor? {
         f.seek(start)
+
+        var candidate: Tensor? = null
 
         while (f.filePointer < end) {
             val field = nextField(f, end) ?: break
@@ -122,18 +129,15 @@ object OnnxEmapExtractor {
                     field.end
                 )
 
-                if (
-                    tensor.name.lowercase().contains("emap") &&
-                    tensor.dims == listOf(512L, 512L)
-                ) {
-                    return tensor
+                if (tensor.dims == listOf(512L, 512L)) {
+                    candidate = tensor
                 }
             }
 
             f.seek(field.end)
         }
 
-        return null
+        return candidate
     }
 
     private fun readTensor(
@@ -144,7 +148,7 @@ object OnnxEmapExtractor {
         val dims = mutableListOf<Long>()
         val floats = mutableListOf<Pair<Long, Long>>()
 
-        var name = ""
+        var dataType = -1L
         var rawStart: Long? = null
         var rawLength = 0L
 
@@ -166,24 +170,17 @@ object OnnxEmapExtractor {
                     }
                 }
 
-                field.number == 8 && field.wire == 2 -> {
-                    val length = field.end - field.start
-
-                    if (length in 1L..4096L) {
-                        val bytes = ByteArray(length.toInt())
-
-                        f.seek(field.start)
-                        f.readFully(bytes)
-
-                        name = bytes.toString(Charsets.UTF_8)
-                    }
+                field.number == 2 && field.wire == 0 -> {
+                    dataType = field.value ?: -1L
                 }
 
-                field.number == 9 && field.wire == 2 -> {
+                // TensorProto.raw_data is field 10.
+                field.number == 10 && field.wire == 2 -> {
                     rawStart = field.start
                     rawLength = field.end - field.start
                 }
 
+                // TensorProto.float_data is field 4.
                 field.number == 4 && field.wire == 2 -> {
                     floats.add(
                         field.start to (field.end - field.start)
@@ -199,11 +196,11 @@ object OnnxEmapExtractor {
         }
 
         return Tensor(
-            dims,
-            name,
-            rawStart,
-            rawLength,
-            floats
+            dims = dims,
+            dataType = dataType,
+            rawStart = rawStart,
+            rawLength = rawLength,
+            floats = floats
         )
     }
 
@@ -238,7 +235,9 @@ object OnnxEmapExtractor {
                 val start = f.filePointer
                 val end = start + 8L
 
-                require(end <= limit)
+                require(end <= limit) {
+                    "Invalid fixed64 protobuf field."
+                }
 
                 Field(number, wire, start, end)
             }
@@ -252,7 +251,9 @@ object OnnxEmapExtractor {
                     length >= 0L &&
                     end >= start &&
                     end <= limit
-                )
+                ) {
+                    "Invalid ONNX protobuf field length."
+                }
 
                 Field(number, wire, start, end)
             }
@@ -261,7 +262,9 @@ object OnnxEmapExtractor {
                 val start = f.filePointer
                 val end = start + 4L
 
-                require(end <= limit)
+                require(end <= limit) {
+                    "Invalid fixed32 protobuf field."
+                }
 
                 Field(number, wire, start, end)
             }
@@ -317,7 +320,7 @@ object OnnxEmapExtractor {
         }
 
         require(values.any { it != 0f }) {
-            "EMAP matrix is empty."
+            "EMAP matrix contains only zero values."
         }
     }
 }
