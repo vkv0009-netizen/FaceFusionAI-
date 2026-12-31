@@ -61,7 +61,6 @@ private val modelSpecs = listOf(
     ModelSpec("inswapper_128.onnx", "Face swapping", true),
     ModelSpec("det_10g.onnx", "Face detection", true),
     ModelSpec("w600k_r50.onnx", "Face recognition / embedding", true),
-    ModelSpec("emap.bin", "INSwapper embedding matrix", true),
     ModelSpec("2d106det.onnx", "2D facial landmarks", false),
     ModelSpec("1k3d68.onnx", "3D facial landmarks", false),
     ModelSpec("genderage.onnx", "Age and gender", false)
@@ -172,10 +171,8 @@ private fun FaceFusionApp() {
                 DocumentFile.fromTreeUri(context, uri)
                     ?.listFiles()
                     ?.filter {
-                        it.isFile && (
-                            it.name?.endsWith(".onnx", true) == true ||
-                            it.name.equals("emap.bin", true)
-                        )
+                        it.isFile &&
+                            it.name?.endsWith(".onnx", true) == true
                     }
                     ?.mapNotNull { it.name }
                     ?.toSet() ?: emptySet()
@@ -184,9 +181,9 @@ private fun FaceFusionApp() {
             detected = files
 
             scanText = if (files.isEmpty()) {
-                "No supported model files found."
+                "No ONNX model files found."
             } else {
-                "${files.size} supported file(s) detected."
+                "${files.size} ONNX model file(s) detected."
             }
 
             busy = false
@@ -753,7 +750,7 @@ private fun FaceFusionApp() {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            "Select the folder containing your ONNX models and emap.bin.",
+                            "Select the folder containing your ONNX models. EMAP is handled internally.",
                             color = Muted
                         )
 
@@ -894,6 +891,10 @@ private fun FaceFusionApp() {
             )
         }
 
+            )
+
+        }
+
         if (settingsDialog) {
             AlertDialog(
                 onDismissRequest = {
@@ -990,8 +991,8 @@ private suspend fun copyModels(
     source.listFiles().forEach { doc ->
         val name = doc.name ?: return@forEach
 
-        val supported = name.endsWith(".onnx", true) ||
-            name.equals("emap.bin", true)
+        // Copy ONNX models only. EMAP is not a separate required file.
+        val supported = name.endsWith(".onnx", true)
 
         if (!doc.isFile || !supported ||
             names.none { it.equals(name, true) }
@@ -1123,11 +1124,11 @@ private fun VideoPreview(uri: Uri) {
 
     AndroidView(
         factory = { ctx ->
-    PlayerView(ctx).apply {
-        this.player = player
-        useController = true
-    }
-},
+            PlayerView(ctx).apply {
+                this.player = player
+                useController = true
+            }
+        },
         update = {
             it.player = player
         },
