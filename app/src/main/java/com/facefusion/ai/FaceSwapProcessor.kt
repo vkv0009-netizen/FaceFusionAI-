@@ -21,6 +21,7 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
 
     @Synchronized
     fun load(): ProcessingResult {
+
         if (
             modelsLoaded &&
             engine.isReady() &&
@@ -37,6 +38,7 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         modelsLoaded = false
 
         return try {
+
             val statuses = engine.loadModels()
             val failed = statuses.filter { !it.loaded }
 
@@ -85,6 +87,7 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
             )
 
         } catch (e: Exception) {
+
             modelsLoaded = false
 
             ProcessingResult(
@@ -135,6 +138,8 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         var working: Bitmap? = null
 
         try {
+
+            // Detect faces in both images.
             val sourceFaces = detector.detect(sourcePhoto)
             val targetFaces = detector.detect(targetPhoto)
 
@@ -152,106 +157,135 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
-            val sourceIndex =
-                if (sourceFaceIndex in sourceFaces.indices) {
-                    sourceFaceIndex
-                } else {
-                    sourceFaces.indices.maxByOrNull {
-                        faceArea(sourceFaces[it])
-                    } ?: 0
-                }
-
-            val indices =
-                if (selectedTargetFaceIndices.isEmpty()) {
-                    targetFaces.indices.toSet()
-                } else {
-                    selectedTargetFaceIndices
-                        .filter { it in targetFaces.indices }
-                        .toSet()
-                }
-
-            if (indices.isEmpty()) {
+            // Require exactly one manually selected source face.
+            if (sourceFaceIndex !in sourceFaces.indices) {
                 return ProcessingResult(
                     false,
-                    message = "Select at least one target face."
+                    message = "Please select exactly one source face."
                 )
             }
 
-            alignedSource = FaceAlignment.align(
+            // Require at least one manually selected target face.
+            if (selectedTargetFaceIndices.isEmpty()) {
+                return ProcessingResult(
+                    false,
+                    message = "Please select at least one target face."
+                )
+            }
+
+            // Reject invalid target indices.
+            if (selectedTargetFaceIndices.any {
+                    it !in targetFaces.indices
+                }) {
+                return ProcessingResult(
+                    false,
+                    message = "Invalid target face selection. Detect faces again."
+                )
+            }
+
+            val indices = selectedTargetFaceIndices.toSortedSet()
+
+            // Align the manually selected source face.
+            val sourceAligned = FaceAlignment.align(
                 sourcePhoto,
-                sourceFaces[sourceIndex].landmarks,
+                sourceFaces[sourceFaceIndex].landmarks,
                 112
             )
 
-            val embedding = embedder.getEmbedding(alignedSource)
+            alignedSource = sourceAligned
 
-            working = targetPhoto.copy(
+            // Extract source face embedding.
+            val embedding = embedder.getEmbedding(sourceAligned)
+
+            // Create editable output bitmap.
+            val initialBitmap = targetPhoto.copy(
                 Bitmap.Config.ARGB_8888,
                 true
             )
 
-            for (index in indices.sorted()) {
+            working = initialBitmap
+
+            // Process only manually selected target faces.
+            for (index in indices) {
+
                 val face = targetFaces[index]
 
+                val current = working
+                    ?: return ProcessingResult(
+                        false,
+                        message = "Target image is unavailable."
+                    )
+
                 val alignedTarget = FaceAlignment.align(
-                    working,
+                    current,
                     face.landmarks,
                     128
                 )
 
                 val swappedFace = try {
+
                     engine.swapAlignedFace(
                         alignedTarget,
                         embedding
                     )
+
                 } finally {
                     alignedTarget.recycle()
                 }
 
                 val next = try {
+
                     FaceAlignment.pasteBack(
-                        working,
+                        current,
                         swappedFace,
                         face.landmarks
                     )
+
                 } finally {
                     swappedFace.recycle()
                 }
 
-                working?.recycle()
+                // Release the previous bitmap safely.
+                current.recycle()
+
+                // Store the newly processed image.
                 working = next
             }
 
+            // Transfer ownership of the final bitmap.
             val output = working
+                ?: return ProcessingResult(
+                    false,
+                    message = "Face swap produced no output."
+                )
+
             working = null
 
             return ProcessingResult(
                 true,
                 output,
-                "Swapped ${indices.size} selected face(s)."
+                "Successfully swapped ${indices.size} selected face(s)."
             )
 
         } catch (e: OutOfMemoryError) {
+
             return ProcessingResult(
                 false,
                 message = "Not enough memory. Try smaller photos."
             )
 
         } catch (e: Exception) {
+
             return ProcessingResult(
                 false,
                 message = "Face swap error: ${e.message ?: "Unknown error"}"
             )
 
         } finally {
+
             alignedSource?.recycle()
             working?.recycle()
         }
-    }
-
-    private fun faceArea(face: FaceDetector.Face): Float {
-        return (face.right - face.left) *
-            (face.bottom - face.top)
     }
 
     @Synchronized
