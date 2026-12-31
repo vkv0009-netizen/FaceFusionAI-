@@ -13,8 +13,8 @@ android {
         applicationId = "com.facefusion.ai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildFeatures {
@@ -45,8 +45,16 @@ dependencies {
 
     implementation("androidx.navigation:navigation-compose:2.9.0")
 
+    // Image thumbnails and previews
+    implementation("io.coil-kt:coil-compose:2.7.0")
+
+    // Video playback and editing foundation
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-ui:1.6.1")
+    implementation("androidx.media3:media3-transformer:1.6.1")
+
+    // Android AI inference engine
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
