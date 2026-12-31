@@ -218,7 +218,7 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                     swappedFace.recycle()
                 }
 
-                working.recycle()
+                working?.recycle()
                 working = next
             }
 
