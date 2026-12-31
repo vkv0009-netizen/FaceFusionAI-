@@ -1,4 +1,3 @@
-
 package com.facefusion.ai
 
 import android.content.Context
@@ -19,22 +18,14 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
     fun load(): ProcessingResult {
         return try {
             val statuses = engine.loadModels()
-
             val failed = statuses.filter { !it.loaded }
 
             if (failed.isNotEmpty()) {
                 return ProcessingResult(
                     false,
-                    message = failed.joinToString {
-                        "${it.name}: ${it.error}"
+                    message = failed.joinToString("\n") {
+                        "${it.name}: ${it.error ?: "Loading failed"}"
                     }
-                )
-            }
-
-            if (!engine.isEmapReady()) {
-                return ProcessingResult(
-                    false,
-                    message = "Missing or invalid emap.bin in models folder."
                 )
             }
 
@@ -54,9 +45,14 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
 
             ProcessingResult(
                 true,
-                message = "All face-swap models loaded successfully."
+                message = "All required models loaded."
             )
 
+        } catch (e: OutOfMemoryError) {
+            ProcessingResult(
+                false,
+                message = "Not enough memory to load AI models. Close other apps and try again."
+            )
         } catch (e: Exception) {
             ProcessingResult(
                 false,
@@ -70,19 +66,23 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         sourcePhoto: Bitmap
     ): ProcessingResult {
 
-        if (!engine.isReady() ||
+        if (
+            !engine.isReady() ||
             !engine.isEmapReady() ||
             !detector.isLoaded() ||
             !embedder.isLoaded()
         ) {
             return ProcessingResult(
                 false,
-                message = "Load all models before processing."
+                message = "AI models are not ready. Load models again."
             )
         }
 
-        return try {
-            // Find source face.
+        var alignedSource: Bitmap? = null
+        var alignedTarget: Bitmap? = null
+        var swappedFace: Bitmap? = null
+
+        try {
             val sourceFaces = detector.detect(sourcePhoto)
 
             if (sourceFaces.isEmpty()) {
@@ -92,7 +92,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
-            // Find target face.
             val targetFaces = detector.detect(targetPhoto)
 
             if (targetFaces.isEmpty()) {
@@ -102,7 +101,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
-            // Use the largest detected source face.
             val sourceFace = sourceFaces.maxByOrNull {
                 (it.right - it.left) * (it.bottom - it.top)
             } ?: return ProcessingResult(
@@ -110,7 +108,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 message = "Could not select source face."
             )
 
-            // Use the largest detected target face.
             val targetFace = targetFaces.maxByOrNull {
                 (it.right - it.left) * (it.bottom - it.top)
             } ?: return ProcessingResult(
@@ -118,53 +115,55 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 message = "Could not select target face."
             )
 
-            // Align source face for ArcFace.
-            val alignedSource = FaceAlignment.align(
+            alignedSource = FaceAlignment.align(
                 sourcePhoto,
                 sourceFace.landmarks,
                 112
             )
 
-            // Generate source identity embedding.
             val sourceEmbedding = embedder.getEmbedding(
                 alignedSource
             )
 
-            // Align target face for INSwapper.
-            val alignedTarget = FaceAlignment.align(
+            alignedTarget = FaceAlignment.align(
                 targetPhoto,
                 targetFace.landmarks,
                 128
             )
 
-            // Run actual INSwapper inference.
-            val swappedFace = engine.swapAlignedFace(
+            swappedFace = engine.swapAlignedFace(
                 alignedTarget,
                 sourceEmbedding
             )
 
-            // Paste swapped face back into target.
             val output = FaceAlignment.pasteBack(
                 targetPhoto,
                 swappedFace,
                 targetFace.landmarks
             )
 
-            alignedSource.recycle()
-            alignedTarget.recycle()
-            swappedFace.recycle()
-
-            ProcessingResult(
+            return ProcessingResult(
                 success = true,
                 bitmap = output,
                 message = "Face swap processing completed."
             )
 
+        } catch (e: OutOfMemoryError) {
+            return ProcessingResult(
+                false,
+                message = "Not enough memory to process these photos. Try smaller images."
+            )
+
         } catch (e: Exception) {
-            ProcessingResult(
-                success = false,
+            return ProcessingResult(
+                false,
                 message = e.message ?: "Face swap failed."
             )
+
+        } finally {
+            alignedSource?.recycle()
+            alignedTarget?.recycle()
+            swappedFace?.recycle()
         }
     }
 
