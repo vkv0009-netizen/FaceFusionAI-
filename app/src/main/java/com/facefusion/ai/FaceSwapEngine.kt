@@ -18,6 +18,7 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
     private val sessions = mutableMapOf<String, OrtSession>()
 
     private var emap: FloatArray? = null
+    private var emapError: String? = null
 
     data class ModelStatus(
         val name: String,
@@ -26,6 +27,10 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
         val outputs: List<String> = emptyList(),
         val error: String? = null
     )
+
+    fun getEmapError(): String {
+        return emapError ?: "No EMAP extraction error recorded."
+    }
 
     private fun describeNodes(
         nodes: Map<String, ai.onnxruntime.NodeInfo>
@@ -105,6 +110,10 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
                 "inswapper_128.onnx is missing"
             }
 
+            check(inswapperFile.length() > 0L) {
+                "inswapper_128.onnx is empty"
+            }
+
             val extracted = OnnxEmapExtractor.extract(inswapperFile)
 
             check(extracted.size == 512 * 512) {
@@ -112,13 +121,19 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
             }
 
             check(extracted.all { it.isFinite() }) {
-                "EMAP contains invalid values"
+                "EMAP contains invalid values."
+            }
+
+            check(extracted.any { it != 0f }) {
+                "EMAP matrix contains only zero values."
             }
 
             emap = extracted
+            emapError = null
 
         } catch (e: Exception) {
             emap = null
+            emapError = "${e.javaClass.simpleName}: ${e.message ?: "Unknown extraction error"}"
         }
 
         return statuses
@@ -132,7 +147,9 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
         ).all { sessions.containsKey(it) }
     }
 
-    fun isEmapReady(): Boolean = emap != null
+    fun isEmapReady(): Boolean {
+        return emap != null
+    }
 
     fun transformEmbedding(embedding: FloatArray): FloatArray {
         require(embedding.size == 512) {
@@ -141,7 +158,7 @@ class FaceSwapEngine(context: Context) : AutoCloseable {
 
         val matrix = emap
             ?: throw IllegalStateException(
-                "EMAP extraction failed. Check inswapper_128.onnx."
+                "EMAP extraction failed: ${getEmapError()}"
             )
 
         val output = FloatArray(512)
