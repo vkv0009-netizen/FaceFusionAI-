@@ -1,3 +1,4 @@
+
 package com.facefusion.ai
 
 import android.content.Context
@@ -9,13 +10,33 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
     private val detector = FaceDetector(context)
     private val embedder = FaceEmbedder(context)
 
+    @Volatile
+    private var modelsLoaded = false
+
     data class ProcessingResult(
         val success: Boolean,
         val bitmap: Bitmap? = null,
         val message: String
     )
 
+    @Synchronized
     fun load(): ProcessingResult {
+        // Do not reload models that are already initialized.
+        if (
+            modelsLoaded &&
+            engine.isReady() &&
+            engine.isEmapReady() &&
+            detector.isLoaded() &&
+            embedder.isLoaded()
+        ) {
+            return ProcessingResult(
+                true,
+                message = "AI models are already loaded and ready."
+            )
+        }
+
+        modelsLoaded = false
+
         return try {
             val statuses = engine.loadModels()
             val failed = statuses.filter { !it.loaded }
@@ -29,34 +50,71 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
-            if (!detector.load()) {
+            if (!engine.isReady()) {
                 return ProcessingResult(
                     false,
-                    message = "Could not load det_10g.onnx."
+                    message = "Required ONNX sessions were not initialized."
                 )
             }
 
-            if (!embedder.load()) {
+            if (!engine.isEmapReady()) {
                 return ProcessingResult(
                     false,
-                    message = "Could not load w600k_r50.onnx."
+                    message = "EMAP extraction failed from inswapper_128.onnx. The INSwapper model cannot perform face swapping without EMAP."
                 )
             }
+
+            if (!detector.isLoaded()) {
+                if (!detector.load()) {
+                    return ProcessingResult(
+                        false,
+                        message = "Could not initialize the face detector."
+                    )
+                }
+            }
+
+            if (!embedder.isLoaded()) {
+                if (!embedder.load()) {
+                    return ProcessingResult(
+                        false,
+                        message = "Could not initialize the face recognition model."
+                    )
+                }
+            }
+
+            if (
+                !engine.isReady() ||
+                !engine.isEmapReady() ||
+                !detector.isLoaded() ||
+                !embedder.isLoaded()
+            ) {
+                return ProcessingResult(
+                    false,
+                    message = "One or more AI models failed the final readiness check."
+                )
+            }
+
+            modelsLoaded = true
 
             ProcessingResult(
                 true,
-                message = "All required models loaded."
+                message = "All AI models loaded successfully. Ready to swap."
             )
 
         } catch (e: OutOfMemoryError) {
+            modelsLoaded = false
+
             ProcessingResult(
                 false,
                 message = "Not enough memory to load AI models. Close other apps and try again."
             )
+
         } catch (e: Exception) {
+            modelsLoaded = false
+
             ProcessingResult(
                 false,
-                message = e.message ?: "Model initialization failed."
+                message = "Model initialization error: ${e.message ?: "Unknown error"}"
             )
         }
     }
@@ -67,6 +125,7 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
     ): ProcessingResult {
 
         if (
+            !modelsLoaded ||
             !engine.isReady() ||
             !engine.isEmapReady() ||
             !detector.isLoaded() ||
@@ -74,7 +133,7 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         ) {
             return ProcessingResult(
                 false,
-                message = "AI models are not ready. Load models again."
+                message = "AI models are not ready. Please load models before swapping."
             )
         }
 
@@ -143,9 +202,9 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
             )
 
             return ProcessingResult(
-                success = true,
-                bitmap = output,
-                message = "Face swap processing completed."
+                true,
+                output,
+                "Face swap processing completed."
             )
 
         } catch (e: OutOfMemoryError) {
@@ -157,7 +216,7 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         } catch (e: Exception) {
             return ProcessingResult(
                 false,
-                message = e.message ?: "Face swap failed."
+                message = "Face swap error: ${e.message ?: "Unknown error"}"
             )
 
         } finally {
@@ -167,7 +226,9 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         }
     }
 
+    @Synchronized
     override fun close() {
+        modelsLoaded = false
         engine.close()
         detector.close()
         embedder.close()
