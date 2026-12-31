@@ -1478,6 +1478,10 @@ private fun MediaCard(
 private fun VideoPreview(uri: Uri) {
     val context = LocalContext.current
 
+    @Composable
+private fun VideoPreview(uri: Uri) {
+    val context = LocalContext.current
+
     val player = remember(uri) {
         ExoPlayer.Builder(context)
             .build()
@@ -1497,12 +1501,13 @@ private fun VideoPreview(uri: Uri) {
     AndroidView(
         factory = { viewContext ->
             PlayerView(viewContext).apply {
-                player = this@apply.player
+                this.player = player
+                useController = true
             }
         },
-        update = {
-            it.player = player
-            it.useController = true
+        update = { view ->
+            view.player = player
+            view.useController = true
         },
         modifier = Modifier
             .fillMaxWidth()
