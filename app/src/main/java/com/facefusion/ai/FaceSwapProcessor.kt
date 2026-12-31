@@ -13,6 +13,9 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
     @Volatile
     private var modelsLoaded = false
 
+    @Volatile
+    private var videoSourceEmbedding: FloatArray? = null
+
     data class ProcessingResult(
         val success: Boolean,
         val bitmap: Bitmap? = null,
@@ -21,7 +24,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
 
     @Synchronized
     fun load(): ProcessingResult {
-
         if (
             modelsLoaded &&
             engine.isReady() &&
@@ -36,9 +38,9 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         }
 
         modelsLoaded = false
+        videoSourceEmbedding = null
 
         return try {
-
             val statuses = engine.loadModels()
             val failed = statuses.filter { !it.loaded }
 
@@ -87,7 +89,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
             )
 
         } catch (e: Exception) {
-
             modelsLoaded = false
 
             ProcessingResult(
@@ -114,6 +115,9 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         }
     }
 
+    /**
+     * Existing photo-processing method.
+     */
     fun processPhoto(
         targetPhoto: Bitmap,
         sourcePhoto: Bitmap,
@@ -121,13 +125,7 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         sourceFaceIndex: Int = -1
     ): ProcessingResult {
 
-        if (
-            !modelsLoaded ||
-            !engine.isReady() ||
-            !engine.isEmapReady() ||
-            !detector.isLoaded() ||
-            !embedder.isLoaded()
-        ) {
+        if (!isReady()) {
             return ProcessingResult(
                 false,
                 message = "AI models are not ready. Please load models first."
@@ -135,11 +133,8 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
         }
 
         var alignedSource: Bitmap? = null
-        var working: Bitmap? = null
 
         try {
-
-            // Detect faces in both images.
             val sourceFaces = detector.detect(sourcePhoto)
             val targetFaces = detector.detect(targetPhoto)
 
@@ -157,7 +152,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
-            // Require exactly one manually selected source face.
             if (sourceFaceIndex !in sourceFaces.indices) {
                 return ProcessingResult(
                     false,
@@ -165,7 +159,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
-            // Require at least one manually selected target face.
             if (selectedTargetFaceIndices.isEmpty()) {
                 return ProcessingResult(
                     false,
@@ -173,7 +166,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
-            // Reject invalid target indices.
             if (selectedTargetFaceIndices.any {
                     it !in targetFaces.indices
                 }) {
@@ -183,9 +175,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
-            val indices = selectedTargetFaceIndices.toSortedSet()
-
-            // Align the manually selected source face.
             val sourceAligned = FaceAlignment.align(
                 sourcePhoto,
                 sourceFaces[sourceFaceIndex].landmarks,
@@ -194,19 +183,163 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
 
             alignedSource = sourceAligned
 
-            // Extract source face embedding.
             val embedding = embedder.getEmbedding(sourceAligned)
 
-            // Create editable output bitmap.
-            val initialBitmap = targetPhoto.copy(
+            return swapUsingEmbedding(
+                targetPhoto,
+                targetFaces,
+                selectedTargetFaceIndices,
+                embedding
+            )
+
+        } catch (e: OutOfMemoryError) {
+            return ProcessingResult(
+                false,
+                message = "Not enough memory. Try smaller photos."
+            )
+        } catch (e: Exception) {
+            return ProcessingResult(
+                false,
+                message = "Face swap error: ${e.message ?: "Unknown error"}"
+            )
+        } finally {
+            alignedSource?.recycle()
+        }
+    }
+
+    /**
+     * Prepare the source identity once before video processing.
+     * Call this once, not once per frame.
+     */
+    @Synchronized
+    fun prepareVideoSource(
+        sourcePhoto: Bitmap,
+        sourceFaceIndex: Int
+    ): ProcessingResult {
+
+        if (!isReady()) {
+            return ProcessingResult(
+                false,
+                message = "AI models are not ready. Load models first."
+            )
+        }
+
+        videoSourceEmbedding = null
+
+        var alignedSource: Bitmap? = null
+
+        try {
+            val sourceFaces = detector.detect(sourcePhoto)
+
+            if (sourceFaces.isEmpty()) {
+                return ProcessingResult(
+                    false,
+                    message = "No face found in source photo."
+                )
+            }
+
+            if (sourceFaceIndex !in sourceFaces.indices) {
+                return ProcessingResult(
+                    false,
+                    message = "Invalid source face selection."
+                )
+            }
+
+            alignedSource = FaceAlignment.align(
+                sourcePhoto,
+                sourceFaces[sourceFaceIndex].landmarks,
+                112
+            )
+
+            val embedding = embedder.getEmbedding(alignedSource)
+
+            videoSourceEmbedding = embedding.copyOf()
+
+            return ProcessingResult(
+                true,
+                message = "Video source face prepared successfully."
+            )
+
+        } catch (e: Exception) {
+            videoSourceEmbedding = null
+
+            return ProcessingResult(
+                false,
+                message = "Source preparation error: ${e.message ?: "Unknown error"}"
+            )
+        } finally {
+            alignedSource?.recycle()
+        }
+    }
+
+    /**
+     * Process one video frame using the cached source embedding.
+     * All faces detected in this frame are swapped.
+     */
+    fun processVideoFrame(frame: Bitmap): ProcessingResult {
+
+        if (!isReady()) {
+            return ProcessingResult(
+                false,
+                message = "AI models are not ready."
+            )
+        }
+
+        val embedding = videoSourceEmbedding?.copyOf()
+            ?: return ProcessingResult(
+                false,
+                message = "Prepare the video source face first."
+            )
+
+        return try {
+            val targetFaces = detector.detect(frame)
+
+            if (targetFaces.isEmpty()) {
+                return ProcessingResult(
+                    true,
+                    frame.copy(Bitmap.Config.ARGB_8888, false),
+                    "No face detected. Original frame retained."
+                )
+            }
+
+            swapUsingEmbedding(
+                frame,
+                targetFaces,
+                targetFaces.indices.toSet(),
+                embedding
+            )
+
+        } catch (e: OutOfMemoryError) {
+            ProcessingResult(
+                false,
+                message = "Not enough memory to process video frame."
+            )
+        } catch (e: Exception) {
+            ProcessingResult(
+                false,
+                message = "Video frame error: ${e.message ?: "Unknown error"}"
+            )
+        }
+    }
+
+    private fun swapUsingEmbedding(
+        targetPhoto: Bitmap,
+        targetFaces: List<FaceDetector.Face>,
+        selectedIndices: Set<Int>,
+        embedding: FloatArray
+    ): ProcessingResult {
+
+        var working: Bitmap? = null
+
+        try {
+            val initial = targetPhoto.copy(
                 Bitmap.Config.ARGB_8888,
                 true
             )
 
-            working = initialBitmap
+            working = initial
 
-            // Process only manually selected target faces.
-            for (index in indices) {
+            for (index in selectedIndices.sorted()) {
 
                 val face = targetFaces[index]
 
@@ -223,36 +356,28 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
 
                 val swappedFace = try {
-
                     engine.swapAlignedFace(
                         alignedTarget,
                         embedding
                     )
-
                 } finally {
                     alignedTarget.recycle()
                 }
 
                 val next = try {
-
                     FaceAlignment.pasteBack(
                         current,
                         swappedFace,
                         face.landmarks
                     )
-
                 } finally {
                     swappedFace.recycle()
                 }
 
-                // Release the previous bitmap safely.
                 current.recycle()
-
-                // Store the newly processed image.
                 working = next
             }
 
-            // Transfer ownership of the final bitmap.
             val output = working
                 ?: return ProcessingResult(
                     false,
@@ -264,33 +389,41 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
             return ProcessingResult(
                 true,
                 output,
-                "Successfully swapped ${indices.size} selected face(s)."
+                "Successfully swapped ${selectedIndices.size} face(s)."
             )
 
         } catch (e: OutOfMemoryError) {
-
             return ProcessingResult(
                 false,
-                message = "Not enough memory. Try smaller photos."
+                message = "Not enough memory. Try smaller images."
             )
-
         } catch (e: Exception) {
-
             return ProcessingResult(
                 false,
                 message = "Face swap error: ${e.message ?: "Unknown error"}"
             )
-
         } finally {
-
-            alignedSource?.recycle()
             working?.recycle()
         }
+    }
+
+    fun clearVideoSource() {
+        videoSourceEmbedding = null
+    }
+
+    private fun isReady(): Boolean {
+        return modelsLoaded &&
+            engine.isReady() &&
+            engine.isEmapReady() &&
+            detector.isLoaded() &&
+            embedder.isLoaded()
     }
 
     @Synchronized
     override fun close() {
         modelsLoaded = false
+        videoSourceEmbedding = null
+
         engine.close()
         detector.close()
         embedder.close()
