@@ -1,204 +1,323 @@
-
 package com.facefusion.ai
 
+import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object OnnxEmapExtractor {
 
-    fun extract(onnxFile: java.io.File): FloatArray {
-        require(onnxFile.exists()) {
-            "inswapper_128.onnx not found"
-        }
-
-        val model = onnxFile.readBytes()
-        val graph = findMessage(model, 7)
-            ?: error("ONNX graph not found")
-
-        val initializers = findMessages(graph, 5)
-
-        for (tensor in initializers) {
-            val dimensions = readDimensions(tensor)
-
-            if (dimensions != listOf(512L, 512L)) continue
-
-            val raw = findMessage(tensor, 9)
-
-            if (raw != null && raw.size == 512 * 512 * 4) {
-                val buffer = ByteBuffer.wrap(raw)
-                    .order(ByteOrder.LITTLE_ENDIAN)
-
-                return FloatArray(512 * 512) {
-                    buffer.float
-                }
-            }
-
-            val floats = readFloatData(tensor)
-
-            if (floats.size == 512 * 512) {
-                return floats
-            }
-        }
-
-        error("512x512 EMAP matrix not found in inswapper_128.onnx")
-    }
-
     private data class Field(
         val number: Int,
         val wire: Int,
-        val bytes: ByteArray? = null,
-        val value: Long = 0
+        val start: Long,
+        val end: Long,
+        val value: Long? = null
     )
 
-    private fun fields(data: ByteArray): List<Field> {
-        val result = mutableListOf<Field>()
-        var position = 0
+    private data class Tensor(
+        val dims: List<Long>,
+        val name: String,
+        val rawStart: Long?,
+        val rawLength: Long,
+        val floats: List<Pair<Long, Long>>
+    )
 
-        while (position < data.size) {
-            val tag = readVarint(data, position)
-            position = tag.second
-
-            val number = (tag.first shr 3).toInt()
-            val wire = (tag.first and 7).toInt()
-
-            if (number == 0) break
-
-            when (wire) {
-                0 -> {
-                    val value = readVarint(data, position)
-                    position = value.second
-                    result.add(Field(number, wire, value = value.first))
-                }
-
-                1 -> {
-                    require(position + 8 <= data.size)
-                    result.add(Field(number, wire))
-                    position += 8
-                }
-
-                2 -> {
-                    val length = readVarint(data, position)
-                    position = length.second
-                    val size = length.first.toInt()
-
-                    require(size >= 0 && position + size <= data.size)
-
-                    val bytes = data.copyOfRange(
-                        position,
-                        position + size
-                    )
-
-                    result.add(Field(number, wire, bytes))
-                    position += size
-                }
-
-                5 -> {
-                    require(position + 4 <= data.size)
-                    val bytes = data.copyOfRange(
-                        position,
-                        position + 4
-                    )
-                    result.add(Field(number, wire, bytes))
-                    position += 4
-                }
-
-                else -> error("Unsupported ONNX protobuf wire type: $wire")
-            }
+    fun extract(file: File): FloatArray {
+        require(file.isFile && file.length() > 0L) {
+            "inswapper_128.onnx is missing or empty."
         }
 
-        return result
+        RandomAccessFile(file, "r").use { f ->
+            val fileEnd = f.length()
+            f.seek(0L)
+
+            var graph: Pair<Long, Long>? = null
+
+            while (f.filePointer < fileEnd) {
+                val field = nextField(f, fileEnd) ?: break
+
+                if (field.number == 7 && field.wire == 2) {
+                    graph = field.start to field.end
+                    break
+                }
+
+                f.seek(field.end)
+            }
+
+            val graphRange = graph
+                ?: error("ONNX graph was not found.")
+
+            val tensor = findEmap(
+                f,
+                graphRange.first,
+                graphRange.second
+            ) ?: error(
+                "EMAP initializer (512x512) was not found."
+            )
+
+            val count = 512 * 512
+
+            if (tensor.rawStart != null) {
+                require(tensor.rawLength == count.toLong() * 4L) {
+                    "Invalid EMAP raw data size: ${tensor.rawLength}"
+                }
+
+                val bytes = ByteArray(count * 4)
+
+                f.seek(tensor.rawStart)
+                f.readFully(bytes)
+
+                val buffer = ByteBuffer.wrap(bytes)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+
+                return FloatArray(count) {
+                    buffer.float
+                }.also(::validate)
+            }
+
+            val output = FloatArray(count)
+            var index = 0
+
+            for ((start, length) in tensor.floats) {
+                f.seek(start)
+                val stop = start + length
+
+                while (f.filePointer < stop) {
+                    require(index < count) {
+                        "EMAP contains too many values."
+                    }
+
+                    require(stop - f.filePointer >= 4L) {
+                        "Invalid EMAP float data."
+                    }
+
+                    output[index++] = readFloat(f)
+                }
+            }
+
+            require(index == count) {
+                "EMAP contains $index values; expected $count."
+            }
+
+            validate(output)
+            return output
+        }
+    }
+
+    private fun findEmap(
+        f: RandomAccessFile,
+        start: Long,
+        end: Long
+    ): Tensor? {
+        f.seek(start)
+
+        while (f.filePointer < end) {
+            val field = nextField(f, end) ?: break
+
+            if (field.number == 5 && field.wire == 2) {
+                val tensor = readTensor(
+                    f,
+                    field.start,
+                    field.end
+                )
+
+                if (
+                    tensor.name.lowercase().contains("emap") &&
+                    tensor.dims == listOf(512L, 512L)
+                ) {
+                    return tensor
+                }
+            }
+
+            f.seek(field.end)
+        }
+
+        return null
+    }
+
+    private fun readTensor(
+        f: RandomAccessFile,
+        start: Long,
+        end: Long
+    ): Tensor {
+        val dims = mutableListOf<Long>()
+        val floats = mutableListOf<Pair<Long, Long>>()
+
+        var name = ""
+        var rawStart: Long? = null
+        var rawLength = 0L
+
+        f.seek(start)
+
+        while (f.filePointer < end) {
+            val field = nextField(f, end) ?: break
+
+            when {
+                field.number == 1 && field.wire == 0 -> {
+                    field.value?.let(dims::add)
+                }
+
+                field.number == 1 && field.wire == 2 -> {
+                    f.seek(field.start)
+
+                    while (f.filePointer < field.end) {
+                        dims.add(readVarint(f, field.end))
+                    }
+                }
+
+                field.number == 8 && field.wire == 2 -> {
+                    val length = field.end - field.start
+
+                    if (length in 1L..4096L) {
+                        val bytes = ByteArray(length.toInt())
+
+                        f.seek(field.start)
+                        f.readFully(bytes)
+
+                        name = bytes.toString(Charsets.UTF_8)
+                    }
+                }
+
+                field.number == 9 && field.wire == 2 -> {
+                    rawStart = field.start
+                    rawLength = field.end - field.start
+                }
+
+                field.number == 4 && field.wire == 2 -> {
+                    floats.add(
+                        field.start to (field.end - field.start)
+                    )
+                }
+
+                field.number == 4 && field.wire == 5 -> {
+                    floats.add(field.start to 4L)
+                }
+            }
+
+            f.seek(field.end)
+        }
+
+        return Tensor(
+            dims,
+            name,
+            rawStart,
+            rawLength,
+            floats
+        )
+    }
+
+    private fun nextField(
+        f: RandomAccessFile,
+        limit: Long
+    ): Field? {
+        if (f.filePointer >= limit) return null
+
+        val tag = readVarint(f, limit)
+        val number = (tag ushr 3).toInt()
+        val wire = (tag and 7L).toInt()
+
+        require(number > 0) {
+            "Invalid ONNX protobuf tag."
+        }
+
+        return when (wire) {
+            0 -> {
+                val value = readVarint(f, limit)
+
+                Field(
+                    number,
+                    wire,
+                    f.filePointer,
+                    f.filePointer,
+                    value
+                )
+            }
+
+            1 -> {
+                val start = f.filePointer
+                val end = start + 8L
+
+                require(end <= limit)
+
+                Field(number, wire, start, end)
+            }
+
+            2 -> {
+                val length = readVarint(f, limit)
+                val start = f.filePointer
+                val end = start + length
+
+                require(
+                    length >= 0L &&
+                    end >= start &&
+                    end <= limit
+                )
+
+                Field(number, wire, start, end)
+            }
+
+            5 -> {
+                val start = f.filePointer
+                val end = start + 4L
+
+                require(end <= limit)
+
+                Field(number, wire, start, end)
+            }
+
+            else -> error(
+                "Unsupported protobuf wire type: $wire"
+            )
+        }
     }
 
     private fun readVarint(
-        data: ByteArray,
-        start: Int
-    ): Pair<Long, Int> {
+        f: RandomAccessFile,
+        limit: Long
+    ): Long {
         var result = 0L
         var shift = 0
-        var position = start
 
-        while (position < data.size && shift < 64) {
-            val byte = data[position++].toInt() and 0xFF
-            result = result or
-                ((byte and 0x7F).toLong() shl shift)
+        while (f.filePointer < limit && shift < 64) {
+            val value = f.readUnsignedByte()
 
-            if ((byte and 0x80) == 0) {
-                return Pair(result, position)
+            result = result or (
+                (value and 0x7F).toLong() shl shift
+            )
+
+            if ((value and 0x80) == 0) {
+                return result
             }
 
             shift += 7
         }
 
-        error("Invalid ONNX protobuf varint")
+        error("Invalid ONNX protobuf varint.")
     }
 
-    private fun findMessage(
-        data: ByteArray,
-        fieldNumber: Int
-    ): ByteArray? {
-        return fields(data).firstOrNull {
-            it.number == fieldNumber && it.wire == 2
-        }?.bytes
+    private fun readFloat(
+        f: RandomAccessFile
+    ): Float {
+        val bytes = ByteArray(4)
+        f.readFully(bytes)
+
+        return ByteBuffer.wrap(bytes)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .float
     }
 
-    private fun findMessages(
-        data: ByteArray,
-        fieldNumber: Int
-    ): List<ByteArray> {
-        return fields(data).filter {
-            it.number == fieldNumber && it.wire == 2
-        }.mapNotNull { it.bytes }
-    }
-
-    private fun readDimensions(tensor: ByteArray): List<Long> {
-        val result = mutableListOf<Long>()
-
-        for (field in fields(tensor)) {
-            if (field.number != 1) continue
-
-            if (field.wire == 2) {
-                val bytes = field.bytes ?: continue
-                var position = 0
-
-                while (position < bytes.size) {
-                    val value = readVarint(bytes, position)
-                    result.add(value.first)
-                    position = value.second
-                }
-            } else if (field.wire == 0) {
-                result.add(field.value)
-            }
+    private fun validate(values: FloatArray) {
+        require(values.size == 512 * 512) {
+            "EMAP must contain 262144 values."
         }
 
-        return result
-    }
-
-    private fun readFloatData(tensor: ByteArray): FloatArray {
-        val result = mutableListOf<Float>()
-
-        for (field in fields(tensor)) {
-            if (field.number != 4) continue
-
-            if (field.wire == 2) {
-                val bytes = field.bytes ?: continue
-                if (bytes.size % 4 != 0) continue
-
-                val buffer = ByteBuffer.wrap(bytes)
-                    .order(ByteOrder.LITTLE_ENDIAN)
-
-                while (buffer.remaining() >= 4) {
-                    result.add(buffer.float)
-                }
-            } else if (field.wire == 5) {
-                val bytes = field.bytes ?: continue
-                result.add(
-                    ByteBuffer.wrap(bytes)
-                        .order(ByteOrder.LITTLE_ENDIAN)
-                        .float
-                )
-            }
+        require(values.all { it.isFinite() }) {
+            "EMAP contains invalid values."
         }
 
-        return result.toFloatArray()
+        require(values.any { it != 0f }) {
+            "EMAP matrix is empty."
+        }
     }
 }
