@@ -1,4 +1,3 @@
-
 package com.facefusion.ai
 
 import android.content.Context
@@ -281,7 +280,7 @@ private fun FaceFusionApp() {
             },
             bottomBar = {
                 NavigationBar(
-                    containerColor = Color(0xFF10142B)
+                    containerColor = Color(0xFF101010)
                 ) {
                     listOf("Home", "History", "Premium")
                         .forEachIndexed { index, name ->
@@ -335,7 +334,7 @@ private fun FaceFusionApp() {
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    Color(0xFF10102C),
+                                    Color(0xFF181818),
                                     Bg
                                 )
                             )
@@ -355,8 +354,8 @@ private fun FaceFusionApp() {
                                 .background(
                                     Brush.linearGradient(
                                         listOf(
-                                            Purple,
-                                            Color(0xFF299BFF)
+                                            AccentRed,
+                                            Color(0xFF8B1111)
                                         )
                                     )
                                 ),
@@ -392,7 +391,7 @@ private fun FaceFusionApp() {
                             Icon(
                                 Icons.Default.Settings,
                                 "Settings",
-                                tint = Color(0xFFB9B4FF)
+                                tint = AccentRed
                             )
                         }
                     }
@@ -417,7 +416,7 @@ private fun FaceFusionApp() {
                                 color = if (mode == name) Purple else Panel,
                                 border = BorderStroke(
                                     1.dp,
-                                    Color(0xFF39345F)
+                                    BorderDark
                                 )
                             ) {
                                 Box(
@@ -431,8 +430,7 @@ private fun FaceFusionApp() {
                             }
                         }
                     }
-
-                    if (mode == "Photo") {
+                                        if (mode == "Photo") {
 
                         MediaCard(
                             title = "Target photo",
@@ -690,7 +688,7 @@ private fun FaceFusionApp() {
                                 shape = RoundedCornerShape(20.dp),
                                 border = BorderStroke(
                                     1.dp,
-                                    Color(0xFF35315F)
+                                    BorderDark
                                 )
                             ) {
                                 Column(
@@ -755,8 +753,7 @@ private fun FaceFusionApp() {
                         }
 
                     } else if (mode == "Video") {
-
-                        MediaCard(
+                                                                    MediaCard(
                             title = "Target video",
                             subtitle = "Choose the video whose faces you want to replace",
                             uri = videoUri,
@@ -931,7 +928,7 @@ private fun FaceFusionApp() {
                         shape = RoundedCornerShape(18.dp),
                         border = BorderStroke(
                             1.dp,
-                            Color(0xFF35315F)
+                            BorderDark
                         )
                     ) {
                         Column(Modifier.padding(14.dp)) {
@@ -941,7 +938,7 @@ private fun FaceFusionApp() {
                                 Icon(
                                     Icons.Default.Memory,
                                     null,
-                                    tint = Color(0xFFBDAAFF)
+                                    tint = AccentRed
                                 )
 
                                 Spacer(Modifier.width(8.dp))
@@ -1140,8 +1137,7 @@ private fun FaceFusionApp() {
                 }
             )
         }
-
-        if (settingsDialog) {
+                if (settingsDialog) {
             AlertDialog(
                 onDismissRequest = {
                     settingsDialog = false
@@ -1181,7 +1177,7 @@ private fun FaceSelectionSection(
     Surface(
         color = Panel,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Color(0xFF35315F))
+        border = BorderStroke(1.dp, BorderDark)
     ) {
         Column(
             Modifier.padding(14.dp),
@@ -1227,7 +1223,7 @@ private fun FaceSelectionSection(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
                                     if (selected) {
-                                        Color(0xFF30245F)
+                                        Color(0xFF501818)
                                     } else {
                                         Panel2
                                     }
@@ -1354,7 +1350,6 @@ private fun FaceThumbnail(
         }
     }
 }
-
 private fun decodeBitmap(
     context: Context,
     uri: Uri
@@ -1502,7 +1497,7 @@ private fun MediaCard(
             .clickable(onClick = onClick),
         color = Panel,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Color(0xFF35315F))
+        border = BorderStroke(1.dp, BorderDark)
     ) {
         Column(
             Modifier.padding(14.dp),
