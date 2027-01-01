@@ -46,12 +46,19 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
-private val Bg = Color(0xFF080B1B)
-private val Panel = Color(0xFF171B38)
-private val Panel2 = Color(0xFF20264A)
-private val Purple = Color(0xFF8050FF)
-private val Muted = Color(0xFFAAAED0)
-private val Green = Color(0xFF48D69A)
+// FaceFusionAI - Dark professional theme
+
+private val Bg = Color(0xFF090909)
+private val Panel = Color(0xFF171717)
+private val Panel2 = Color(0xFF222222)
+
+private val Purple = Color(0xFFFF3434)
+private val Muted = Color(0xFF929292)
+private val Green = Color(0xFF55D68B)
+
+private val AccentRed = Color(0xFFFF3434)
+private val BorderDark = Color(0xFF303030)
+private val TextPrimary = Color(0xFFF5F5F5)
 
 private data class ModelSpec(
     val name: String,
