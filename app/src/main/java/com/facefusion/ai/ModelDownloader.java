@@ -1,3 +1,4 @@
+
 package com.facefusion.ai;
 
 import android.content.Context;
@@ -12,277 +13,427 @@ import java.net.URL;
 import java.util.Arrays;
 import java.util.List;
 
-/**
- * Handles downloading and caching of ONNX models with resumable downloading,
- * automatic retries, HTTP redirect tracking, and mirror fallback support.
- */
 public class ModelDownloader {
+
     private static final String TAG = "ModelDownloader";
-    
-    // Model URLs - Primary and fallback mirrors
+    private static final int MAX_RETRIES = 5;
+
     private static final List<String> DET_MODEL_URLS = Arrays.asList(
         "https://huggingface.co/leonelhs/insightface/resolve/main/det_10g.onnx"
     );
-    
+
     private static final List<String> REC_MODEL_URLS = Arrays.asList(
         "https://huggingface.co/leonelhs/insightface/resolve/main/w600k_r50.onnx"
     );
-    
+
     private static final List<String> SWAP_MODEL_URLS = Arrays.asList(
         "https://huggingface.co/leonelhs/insightface/resolve/main/inswapper_128.onnx",
         "https://huggingface.co/ezioruan/inswapper_128.onnx/resolve/main/inswapper_128.onnx"
     );
-    
+
     public interface DownloadCallback {
         void onProgress(String modelName, int progress);
         void onComplete(String modelName);
         void onError(String modelName, String error);
     }
-    
+
     private final Context context;
     private DownloadCallback callback;
-    
+
     public ModelDownloader(Context context) {
         this.context = context.getApplicationContext();
     }
-    
+
     public void setCallback(DownloadCallback callback) {
         this.callback = callback;
     }
-    
-    /**
-     * Get the file path for a model, downloading if necessary with resumption and retries
-     */
-    public File getModelFile(String modelName) throws Exception {
-        File modelDirectory = new File(context.getFilesDir(), "models");
 
-if (!modelDirectory.exists()) {
-    modelDirectory.mkdirs();
-}
+    private File getModelDirectory() {
+        File directory = new File(context.getFilesDir(), "models");
 
-File modelFile = new File(modelDirectory, modelName);
-        
-        if (modelFile.exists() && modelFile.length() > 0) {
-            long minExpectedSize = getMinExpectedSize(modelName);
-            if (modelFile.length() >= minExpectedSize) {
-                Log.d(TAG, modelName + " already exists in cache (" + (modelFile.length() / (1024 * 1024)) + " MB)");
-                return modelFile;
-            } else {
-                Log.w(TAG, modelName + " exists but incomplete (" + modelFile.length() + " bytes), resuming download...");
-            }
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw new IllegalStateException(
+                "Could not create model directory."
+            );
         }
-        
-        List<String> urls = getUrlsForModel(modelName);
-        if (urls == null || urls.isEmpty()) {
-            throw new Exception("Unknown model: " + modelName);
-        }
-        
-        Exception lastException = null;
-        for (String url : urls) {
-            try {
-                Log.d(TAG, "Downloading " + modelName + " from " + url);
-                downloadModelWithRetry(url, modelFile, modelName);
-                return modelFile;
-            } catch (Exception e) {
-                Log.e(TAG, "Failed downloading from " + url + ": " + e.getMessage());
-                lastException = e;
-            }
-        }
-        
-        throw new Exception("Failed to download " + modelName + " after trying all mirrors: " 
-            + (lastException != null ? lastException.getMessage() : "Unknown error"));
+
+        return directory;
     }
 
     private long getMinExpectedSize(String modelName) {
         switch (modelName) {
-            case "det_10g.onnx": return 10 * 1024 * 1024L; // ~16 MB
-            case "w600k_r50.onnx": return 100 * 1024 * 1024L; // ~166 MB
-            case "inswapper_128.onnx": return 500 * 1024 * 1024L; // ~554 MB
-            default: return 1L;
+            case "det_10g.onnx":
+                return 10L * 1024L * 1024L;
+
+            case "w600k_r50.onnx":
+                return 100L * 1024L * 1024L;
+
+            case "inswapper_128.onnx":
+                return 500L * 1024L * 1024L;
+
+            default:
+                return 1L;
         }
     }
-    
-    public boolean areAllModelsDownloaded() {
-        File detFile = new File(context.getFilesDir(), "det_10g.onnx");
-        File recFile = new File(context.getFilesDir(), "w600k_r50.onnx");
-        File swapFile = new File(context.getFilesDir(), "inswapper_128.onnx");
-        
-        return detFile.exists() && detFile.length() >= getMinExpectedSize("det_10g.onnx") &&
-               recFile.exists() && recFile.length() >= getMinExpectedSize("w600k_r50.onnx") &&
-               swapFile.exists() && swapFile.length() >= getMinExpectedSize("inswapper_128.onnx");
-    }
-    
-    public long getTotalModelSize() {
-        File detFile = new File(context.getFilesDir(), "det_10g.onnx");
-        File recFile = new File(context.getFilesDir(), "w600k_r50.onnx");
-        File swapFile = new File(context.getFilesDir(), "inswapper_128.onnx");
-        
-        long total = 0;
-        if (detFile.exists()) total += detFile.length();
-        if (recFile.exists()) total += recFile.length();
-        if (swapFile.exists()) total += swapFile.length();
-        
-        return total / (1024 * 1024);
-    }
-    
-    public void clearCache() {
-        File detFile = new File(context.getFilesDir(), "det_10g.onnx");
-        File recFile = new File(context.getFilesDir(), "w600k_r50.onnx");
-        File swapFile = new File(context.getFilesDir(), "inswapper_128.onnx");
-        
-        if (detFile.exists()) detFile.delete();
-        if (recFile.exists()) recFile.delete();
-        if (swapFile.exists()) swapFile.delete();
-    }
-    
+
     private List<String> getUrlsForModel(String modelName) {
         switch (modelName) {
-            case "det_10g.onnx": return DET_MODEL_URLS;
-            case "w600k_r50.onnx": return REC_MODEL_URLS;
-            case "inswapper_128.onnx": return SWAP_MODEL_URLS;
-            default: return null;
+            case "det_10g.onnx":
+                return DET_MODEL_URLS;
+
+            case "w600k_r50.onnx":
+                return REC_MODEL_URLS;
+
+            case "inswapper_128.onnx":
+                return SWAP_MODEL_URLS;
+
+            default:
+                return null;
         }
     }
-    
-    private void downloadModelWithRetry(String initialUrlString, File outputFile, String modelName) throws Exception {
-        int maxRetries = 10;
-        Exception lastException = null;
-        
-        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+
+    public synchronized File getModelFile(String modelName)
+            throws Exception {
+
+        File directory = getModelDirectory();
+        File destination = new File(directory, modelName);
+        File partial = new File(directory, modelName + ".part");
+
+        long minimumSize = getMinExpectedSize(modelName);
+
+        if (destination.exists() &&
+                destination.length() >= minimumSize) {
+
+            Log.d(TAG, modelName + " already downloaded.");
+            return destination;
+        }
+
+        if (destination.exists()) {
+            destination.delete();
+        }
+
+        List<String> urls = getUrlsForModel(modelName);
+
+        if (urls == null || urls.isEmpty()) {
+            throw new Exception("Unknown model: " + modelName);
+        }
+
+        Exception lastError = null;
+
+        for (String url : urls) {
             try {
-                downloadSingleAttempt(initialUrlString, outputFile, modelName);
-                return; // Download succeeded
+                downloadWithRetry(url, partial, modelName);
+
+                if (!partial.exists() ||
+                        partial.length() < minimumSize) {
+
+                    throw new Exception(
+                        "Downloaded model is incomplete. Size: " +
+                        (partial.exists() ? partial.length() : 0)
+                    );
+                }
+
+                if (destination.exists() && !destination.delete()) {
+                    throw new Exception(
+                        "Could not replace existing model."
+                    );
+                }
+
+                if (!partial.renameTo(destination)) {
+                    throw new Exception(
+                        "Could not finalize downloaded model."
+                    );
+                }
+
+                if (callback != null) {
+                    callback.onComplete(modelName);
+                }
+
+                Log.d(TAG, "Model ready: " + destination.getAbsolutePath());
+
+                return destination;
+
             } catch (Exception e) {
-                lastException = e;
-                Log.w(TAG, "Download attempt " + attempt + "/" + maxRetries + " failed for " + modelName + ": " + e.getMessage());
-                
-                if (attempt < maxRetries) {
+                lastError = e;
+                Log.e(TAG, "Download failed: " + modelName, e);
+            }
+        }
+
+        String message = lastError != null
+                ? lastError.getMessage()
+                : "Unknown download error";
+
+        if (callback != null) {
+            callback.onError(modelName, message);
+        }
+
+        throw new Exception(
+            "Could not download " + modelName + ": " + message
+        );
+    }
+
+    private void downloadWithRetry(
+            String url,
+            File partial,
+            String modelName
+    ) throws Exception {
+
+        Exception lastError = null;
+
+        for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+            try {
+                downloadSingleAttempt(url, partial, modelName);
+                return;
+
+            } catch (Exception e) {
+                lastError = e;
+
+                Log.w(
+                    TAG,
+                    "Attempt " + attempt + " failed for " + modelName,
+                    e
+                );
+
+                if (attempt < MAX_RETRIES) {
                     try {
-                        Thread.sleep(2000L * attempt); // Exponential backoff
-                    } catch (InterruptedException ignored) {}
+                        Thread.sleep(1500L * attempt);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new Exception("Download interrupted.");
+                    }
                 }
             }
         }
-        
-        throw new Exception("Failed after " + maxRetries + " attempts: " 
-            + (lastException != null ? lastException.getMessage() : "Unknown error"));
+
+        throw new Exception(
+            "Download failed after retries: " +
+            (lastError != null ? lastError.getMessage() : "Unknown error")
+        );
     }
 
-    private void downloadSingleAttempt(String urlString, File outputFile, String modelName) throws Exception {
-        long existingLength = outputFile.exists() ? outputFile.length() : 0L;
-        
-        HttpURLConnection connection = openConnectionWithRedirects(urlString, existingLength);
-        int responseCode = connection.getResponseCode();
-        
-        if (responseCode == 416) { // Requested Range Not Satisfiable - invalid range or completed file
-            connection.disconnect();
-            if (outputFile.exists()) outputFile.delete();
-            existingLength = 0L;
-            connection = openConnectionWithRedirects(urlString, 0L);
-            responseCode = connection.getResponseCode();
-        }
+    private void downloadSingleAttempt(
+            String urlString,
+            File partial,
+            String modelName
+    ) throws Exception {
 
-        boolean isPartialContent = (responseCode == HttpURLConnection.HTTP_PARTIAL);
-        if (responseCode != HttpURLConnection.HTTP_OK && !isPartialContent) {
-            connection.disconnect();
-            throw new Exception("Server returned HTTP " + responseCode + " " + connection.getResponseMessage());
-        }
-        
-        long totalLength = connection.getContentLengthLong();
-        if (isPartialContent) {
-            totalLength += existingLength;
-        }
-        
+        long existingLength = partial.exists()
+                ? partial.length()
+                : 0L;
+
+        HttpURLConnection connection = openConnection(
+            urlString,
+            existingLength
+        );
+
         InputStream input = null;
         FileOutputStream output = null;
-        
+
         try {
-            input = new BufferedInputStream(connection.getInputStream());
-            output = new FileOutputStream(outputFile, isPartialContent);
-            
-            byte[] data = new byte[32768]; // 32KB buffer
+            int response = connection.getResponseCode();
+
+            boolean append = response == HttpURLConnection.HTTP_PARTIAL;
+
+            if (response == HttpURLConnection.HTTP_OK) {
+                append = false;
+                existingLength = 0L;
+            } else if (!append) {
+                throw new Exception(
+                    "Server returned HTTP " + response
+                );
+            }
+
+            long contentLength = connection.getContentLengthLong();
+            long totalLength = contentLength > 0
+                    ? contentLength + existingLength
+                    : -1L;
+
+            input = new BufferedInputStream(
+                connection.getInputStream()
+            );
+
+            output = new FileOutputStream(partial, append);
+
+            byte[] buffer = new byte[64 * 1024];
+            long downloaded = existingLength;
             int count;
             int lastProgress = -1;
-            long downloadedBytes = isPartialContent ? existingLength : 0L;
-            
-            while ((count = input.read(data)) != -1) {
-                output.write(data, 0, count);
-                downloadedBytes += count;
-                
+
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+                downloaded += count;
+
                 if (totalLength > 0 && callback != null) {
-                    int progress = (int) (downloadedBytes * 100 / totalLength);
-                    if (progress != lastProgress && progress % 2 == 0) {
+                    int progress = (int) Math.min(
+                        100L,
+                        downloaded * 100L / totalLength
+                    );
+
+                    if (progress != lastProgress) {
                         callback.onProgress(modelName, progress);
                         lastProgress = progress;
                     }
                 }
             }
-            
+
             output.flush();
-            
-            if (callback != null) {
-                callback.onComplete(modelName);
+
+            if (totalLength > 0 && downloaded < totalLength) {
+                throw new Exception(
+                    "Connection ended before download completed."
+                );
             }
-            
-            Log.d(TAG, "Downloaded " + modelName + " successfully (" + downloadedBytes + " bytes)");
+
         } finally {
             if (output != null) {
-                try { output.close(); } catch (Exception ignored) {}
+                try {
+                    output.close();
+                } catch (Exception ignored) {
+                }
             }
+
             if (input != null) {
-                try { input.close(); } catch (Exception ignored) {}
+                try {
+                    input.close();
+                } catch (Exception ignored) {
+                }
             }
+
             connection.disconnect();
         }
     }
 
-    private HttpURLConnection openConnectionWithRedirects(String urlString, long existingLength) throws Exception {
+    private HttpURLConnection openConnection(
+            String urlString,
+            long existingLength
+    ) throws Exception {
+
         String currentUrl = urlString;
-        int redirects = 0;
-        int maxRedirects = 10;
-        
-        while (redirects < maxRedirects) {
+
+        for (int redirects = 0; redirects < 10; redirects++) {
             URL url = new URL(currentUrl);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setInstanceFollowRedirects(false); // Manually handle redirects
-            conn.setConnectTimeout(60000);
-            conn.setReadTimeout(120000);
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-            conn.setRequestProperty("Accept", "*/*");
-            conn.setRequestProperty("Connection", "keep-alive");
-            conn.setRequestProperty("Accept-Encoding", "identity");
-            
+
+            HttpURLConnection connection =
+                    (HttpURLConnection) url.openConnection();
+
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(60000);
+            connection.setReadTimeout(120000);
+            connection.setRequestProperty("User-Agent", "FaceFusionAI");
+            connection.setRequestProperty("Accept-Encoding", "identity");
+
             if (existingLength > 0) {
-                conn.setRequestProperty("Range", "bytes=" + existingLength + "-");
+                connection.setRequestProperty(
+                    "Range",
+                    "bytes=" + existingLength + "-"
+                );
             }
-            
-            conn.connect();
-            int code = conn.getResponseCode();
-            
-            if (code == HttpURLConnection.HTTP_MOVED_PERM ||
-                code == HttpURLConnection.HTTP_MOVED_TEMP ||
-                code == HttpURLConnection.HTTP_SEE_OTHER ||
-                code == 307 || code == 308) {
-                
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
-                
+
+            int response = connection.getResponseCode();
+
+            if (response == 301 ||
+                    response == 302 ||
+                    response == 303 ||
+                    response == 307 ||
+                    response == 308) {
+
+                String location = connection.getHeaderField("Location");
+                connection.disconnect();
+
                 if (location == null || location.isEmpty()) {
-                    throw new Exception("HTTP redirect with no Location header");
+                    throw new Exception("Redirect has no destination.");
                 }
-                
-                if (!location.startsWith("http")) {
-                    URL base = new URL(currentUrl);
-                    location = new URL(base, location).toExternalForm();
-                }
-                
-                currentUrl = location;
-                redirects++;
-            } else {
-                return conn;
+
+                currentUrl = new URL(url, location).toExternalForm();
+                continue;
             }
+
+            if (response == 416) {
+                connection.disconnect();
+
+                if (existingLength > 0) {
+                    throw new Exception(
+                        "Invalid resume position; retry from a fresh download."
+                    );
+                }
+            }
+
+            return connection;
         }
-        
-        throw new Exception("Too many HTTP redirects");
+
+        throw new Exception("Too many HTTP redirects.");
+    }
+
+    public boolean areAllModelsDownloaded() {
+        try {
+            File directory = getModelDirectory();
+
+            String[] names = {
+                "det_10g.onnx",
+                "w600k_r50.onnx",
+                "inswapper_128.onnx"
+            };
+
+            for (String name : names) {
+                File file = new File(directory, name);
+
+                if (!file.exists() ||
+                        file.length() < getMinExpectedSize(name)) {
+                    return false;
+                }
+            }
+
+            return true;
+
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public long getTotalModelSize() {
+        try {
+            File directory = getModelDirectory();
+
+            String[] names = {
+                "det_10g.onnx",
+                "w600k_r50.onnx",
+                "inswapper_128.onnx"
+            };
+
+            long total = 0L;
+
+            for (String name : names) {
+                File file = new File(directory, name);
+
+                if (file.exists()) {
+                    total += file.length();
+                }
+            }
+
+            return total / (1024L * 1024L);
+
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    public void clearCache() {
+        try {
+            File directory = getModelDirectory();
+
+            String[] names = {
+                "det_10g.onnx",
+                "w600k_r50.onnx",
+                "inswapper_128.onnx"
+            };
+
+            for (String name : names) {
+                new File(directory, name).delete();
+                new File(directory, name + ".part").delete();
+            }
+
+        } catch (Exception e) {
+            Log.e(TAG, "Could not clear model cache.", e);
+        }
     }
 }
