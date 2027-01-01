@@ -452,8 +452,8 @@ private fun FaceFusionApp() {
                                     )
                                 }
                             }
-                        }
-                    
+                                                }
+                    }
 
                     if (mode == "Photo") {
 
