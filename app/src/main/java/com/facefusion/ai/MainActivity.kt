@@ -453,16 +453,7 @@ private fun FaceFusionApp() {
                                 }
                             }
                         }
-                    }
-                                                        Box(
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    
 
                     if (mode == "Photo") {
 
