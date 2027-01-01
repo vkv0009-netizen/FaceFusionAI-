@@ -294,8 +294,11 @@ class VideoFaceSwapProcessor(
                                     frame
                                 }
 
-                                val swapped =
-                                    faceProcessor.processVideoFrame(scaled)
+                                                                val swapped =
+                                    faceProcessor.processVideoFrame(
+                                        scaled,
+                                        selectedTargetFaceIndices = null
+                                    )
 
                                 if (!swapped.success) {
                                     throw IllegalStateException(
