@@ -751,7 +751,7 @@ private fun FaceFusionApp() {
 
                         MediaCard(
                             title = "Target video",
-                            subtitle = "Choose a video to preview",
+                            subtitle = "Choose the video whose faces you want to replace",
                             uri = videoUri,
                             isVideo = true
                         ) {
@@ -762,11 +762,116 @@ private fun FaceFusionApp() {
                             )
                         }
 
+                        MediaCard(
+                            title = "Source photo",
+                            subtitle = "Choose the photo containing the replacement face",
+                            uri = sourceUri,
+                            isVideo = false
+                        ) {
+                            sourcePicker.launch(
+                                androidx.activity.result.PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val selectedUri = sourceUri
+
+                                if (selectedUri == null) {
+                                    message = "Select a source photo first."
+                                } else {
+                                    scope.launch {
+                                        busy = true
+                                        sourceFaces = emptyList()
+                                        selectedSourceFace = -1
+                                        sourceBitmap = null
+
+                                        try {
+                                            val loaded = withContext(Dispatchers.IO) {
+                                                processor.load()
+                                            }
+
+                                            if (!loaded.success) {
+                                                message = loaded.message
+                                            } else {
+                                                val bitmap = withContext(Dispatchers.IO) {
+                                                    decodeBitmap(context, selectedUri)
+                                                }
+
+                                                if (bitmap == null) {
+                                                    message = "Could not read the source photo."
+                                                } else {
+                                                    val faces = withContext(Dispatchers.IO) {
+                                                        processor.detectFaces(bitmap)
+                                                    }
+
+                                                    sourceBitmap = bitmap
+                                                    sourceFaces = faces
+
+                                                    message = if (faces.isEmpty()) {
+                                                        "No faces found. Choose another source photo."
+                                                    } else {
+                                                        "${faces.size} face(s) detected. Select ONE source face."
+                                                    }
+                                                }
+                                            }
+                                        } catch (e: Exception) {
+                                            message = "Detection error: ${e.message ?: "Unknown error"}"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !busy && sourceUri != null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                            shape = RoundedCornerShape(26.dp)
+                        ) {
+                            Icon(Icons.Default.Face, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Detect Source Faces")
+                        }
+
+                        if (sourceFaces.isNotEmpty()) {
+                            FaceSelectionSection(
+                                title = "Choose ONE video source face",
+                                subtitle = "This selected face will be used as the replacement identity.",
+                                bitmap = sourceBitmap,
+                                faces = sourceFaces,
+                                selectedIndices = if (selectedSourceFace >= 0) {
+                                    setOf(selectedSourceFace)
+                                } else {
+                                    emptySet()
+                                },
+                                multiple = false,
+                                onSelectionChanged = { selected ->
+                                    selectedSourceFace = selected.firstOrNull() ?: -1
+                                }
+                            )
+
+                            Text(
+                                if (selectedSourceFace >= 0) {
+                                    "Source face ${selectedSourceFace + 1} selected."
+                                } else {
+                                    "Select one source face to continue."
+                                },
+                                color = Muted,
+                                fontSize = 12.sp
+                            )
+                        }
+
                         Surface(
                             color = Panel,
                             shape = RoundedCornerShape(20.dp)
                         ) {
-                            Column(Modifier.padding(14.dp)) {
+                            Column(
+                                Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Text(
                                     "Video trim range",
                                     fontWeight = FontWeight.Bold
@@ -779,31 +884,24 @@ private fun FaceFusionApp() {
                                         trimEnd = it.endInclusive
                                     },
                                     valueRange = 0f..100f,
-                                    enabled = videoUri != null
+                                    enabled = videoUri != null && !busy
                                 )
 
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(
-                                        "Start ${trimStart.toInt()}%",
-                                        color = Muted
-                                    )
-                                    Text(
-                                        "End ${trimEnd.toInt()}%",
-                                        color = Muted
-                                    )
+                                    Text("Start ${trimStart.toInt()}%", color = Muted)
+                                    Text("End ${trimEnd.toInt()}%", color = Muted)
                                 }
 
                                 Text(
-                                    "Video face swapping is not connected yet.",
+                                    "Choose the portion of the video to process.",
                                     color = Muted,
                                     fontSize = 11.sp
                                 )
                             }
                         }
-
                     } else {
 
                         Text(
@@ -1474,7 +1572,7 @@ private fun MediaCard(
     }
 }
 
- @Composable
+@Composable
 private fun VideoPreview(uri: Uri) {
     val context = LocalContext.current
 
