@@ -93,6 +93,10 @@ private fun FaceFusionApp() {
         FaceSwapProcessor(context)
     }
 
+    val videoProcessor = remember(context, processor) {
+        VideoFaceSwapProcessor(context, processor)
+    }
+
     DisposableEffect(processor) {
         onDispose {
             processor.close()
@@ -157,6 +161,8 @@ private fun FaceFusionApp() {
     }
 
     var busy by remember { mutableStateOf(false) }
+    var videoProgress by remember { mutableIntStateOf(0) }
+    var videoOutputPath by remember { mutableStateOf<String?>(null) }
     var modelDialog by remember { mutableStateOf(false) }
     var settingsDialog by remember { mutableStateOf(false) }
 
@@ -206,6 +212,8 @@ private fun FaceFusionApp() {
     ) { uri ->
         if (uri != null) {
             videoUri = uri
+            videoOutputPath = null
+            videoProgress = 0
         }
     }
 
@@ -753,7 +761,8 @@ private fun FaceFusionApp() {
                         }
 
                     } else if (mode == "Video") {
-                                                                    MediaCard(
+
+                        MediaCard(
                             title = "Target video",
                             subtitle = "Choose the video whose faces you want to replace",
                             uri = videoUri,
@@ -856,8 +865,7 @@ private fun FaceFusionApp() {
                                     selectedSourceFace = selected.firstOrNull() ?: -1
                                 }
                             )
-
-                            Text(
+                                                        Text(
                                 if (selectedSourceFace >= 0) {
                                     "Source face ${selectedSourceFace + 1} selected."
                                 } else {
@@ -904,6 +912,130 @@ private fun FaceFusionApp() {
                                     color = Muted,
                                     fontSize = 11.sp
                                 )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                val selectedVideo = videoUri
+                                val selectedSource = sourceBitmap
+                                val selectedFace = selectedSourceFace
+
+                                if (selectedVideo == null) {
+                                    message = "Choose a target video first."
+                                } else if (selectedSource == null) {
+                                    message = "Detect source faces first."
+                                } else if (selectedFace !in sourceFaces.indices) {
+                                    message = "Select one source face."
+                                } else if (trimEnd <= trimStart) {
+                                    message = "Choose a valid trim range."
+                                } else {
+                                    scope.launch {
+                                        busy = true
+                                        videoProgress = 0
+                                        videoOutputPath = null
+                                        message = "Starting video face swap..."
+
+                                        try {
+                                            val result = withContext(Dispatchers.IO) {
+                                                videoProcessor.process(
+                                                    videoUri = selectedVideo,
+                                                    sourcePhoto = selectedSource,
+                                                    sourceFaceIndex = selectedFace,
+                                                    trimStartPercent = trimStart,
+                                                    trimEndPercent = trimEnd,
+                                                    onProgress = { progress ->
+                                                        scope.launch {
+                                                            videoProgress = progress
+                                                        }
+                                                    }
+                                                )
+                                            }
+
+                                            if (result.success && result.outputPath != null) {
+                                                videoOutputPath = result.outputPath
+                                                videoProgress = 100
+                                                message = "Video completed. ${result.processedFrames} frames processed."
+                                            } else {
+                                                message = result.message
+                                            }
+
+                                        } catch (e: Exception) {
+                                            message =
+                                                "Video processing failed: ${e.message ?: "Unknown error"}"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !busy &&
+                                videoUri != null &&
+                                sourceBitmap != null &&
+                                selectedSourceFace in sourceFaces.indices,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp),
+                            shape = RoundedCornerShape(28.dp)
+                        ) {
+                            Icon(Icons.Default.Movie, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Start Video Face Swap",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (busy && mode == "Video") {
+                            LinearProgressIndicator(
+                                progress = { videoProgress / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = AccentRed
+                            )
+
+                            Text(
+                                "Processing video: $videoProgress%",
+                                color = Muted,
+                                fontSize = 12.sp
+                            )
+
+                            OutlinedButton(
+                                onClick = {
+                                    videoProcessor.cancel()
+                                    message = "Cancellation requested..."
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Close, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Cancel Processing")
+                            }
+                        }
+
+                        videoOutputPath?.let { path ->
+                            Surface(
+                                color = Panel,
+                                shape = RoundedCornerShape(20.dp),
+                                border = BorderStroke(1.dp, BorderDark)
+                            ) {
+                                Column(
+                                    Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        "Processed Video",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 18.sp
+                                    )
+
+                                    VideoPreview(Uri.fromFile(File(path)))
+
+                                    Text(
+                                        "Saved location:\n$path",
+                                        color = Muted,
+                                        fontSize = 11.sp
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -1350,6 +1482,7 @@ private fun FaceThumbnail(
         }
     }
 }
+
 private fun decodeBitmap(
     context: Context,
     uri: Uri
