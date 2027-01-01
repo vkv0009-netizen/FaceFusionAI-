@@ -54,8 +54,8 @@ class VideoFaceSwapProcessor(
         var audioTrackIndex = -1
         var processedFrames = 0
 
-        try {
-            require(
+        return try {
+    require(
                 trimStartPercent in 0f..100f &&
                 trimEndPercent in 0f..100f &&
                 trimStartPercent < trimEndPercent
