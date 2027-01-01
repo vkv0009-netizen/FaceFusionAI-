@@ -457,10 +457,7 @@ private fun FaceFusionApp() {
                                                         Box(
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(
-                                            name,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        
                                     }
                                 }
                             }
