@@ -45,16 +45,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
-// FaceFusionAI - Dark professional theme
-
 private val Bg = Color(0xFF090909)
 private val Panel = Color(0xFF171717)
 private val Panel2 = Color(0xFF222222)
-
 private val Purple = Color(0xFFFF3434)
 private val Muted = Color(0xFF929292)
 private val Green = Color(0xFF55D68B)
-
 private val AccentRed = Color(0xFFFF3434)
 private val BorderDark = Color(0xFF303030)
 private val TextPrimary = Color(0xFFF5F5F5)
@@ -169,6 +165,10 @@ private fun FaceFusionApp() {
     var trimStart by remember { mutableFloatStateOf(0f) }
     var trimEnd by remember { mutableFloatStateOf(100f) }
 
+    // Added: video duration and one-frame swap preview.
+    var videoDurationMs by remember { mutableStateOf(0L) }
+    var swappedVideoPreview by remember { mutableStateOf<Bitmap?>(null) }
+
     var message by remember {
         mutableStateOf("Choose a target photo and a source photo.")
     }
@@ -214,6 +214,22 @@ private fun FaceFusionApp() {
             videoUri = uri
             videoOutputPath = null
             videoProgress = 0
+            videoDurationMs = 0L
+            swappedVideoPreview = null
+            trimStart = 0f
+            trimEnd = 100f
+
+            scope.launch {
+                videoDurationMs = withContext(Dispatchers.IO) {
+                    VideoFrameTools.getDurationMs(context, uri)
+                }
+
+                message = if (videoDurationMs > 0L) {
+                    "Video loaded: ${VideoFrameTools.formatTime(videoDurationMs)}"
+                } else {
+                    "Could not read video duration."
+                }
+            }
         }
     }
 
@@ -438,7 +454,20 @@ private fun FaceFusionApp() {
                             }
                         }
                     }
-                                        if (mode == "Photo") {
+                                                        Box(
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            name,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (mode == "Photo") {
 
                         MediaCard(
                             title = "Target photo",
@@ -484,18 +513,15 @@ private fun FaceFusionApp() {
                                             if (!loaded.success) {
                                                 message = loaded.message
                                             } else {
-
                                                 val bitmaps = withContext(Dispatchers.IO) {
                                                     val target = decodeBitmap(
                                                         context,
                                                         targetUri!!
                                                     )
-
                                                     val source = decodeBitmap(
                                                         context,
                                                         sourceUri!!
                                                     )
-
                                                     target to source
                                                 }
 
@@ -505,10 +531,8 @@ private fun FaceFusionApp() {
                                                 if (target == null || source == null) {
                                                     target?.recycle()
                                                     source?.recycle()
-
                                                     message = "Could not read one of the selected photos."
                                                 } else {
-
                                                     targetBitmap = target
                                                     sourceBitmap = source
 
@@ -519,17 +543,14 @@ private fun FaceFusionApp() {
 
                                                     targetFaces = detected.first
                                                     sourceFaces = detected.second
-
                                                     selectedTargetFaces = emptySet()
                                                     selectedSourceFace = -1
-
                                                     facesDetected = true
 
                                                     message =
                                                         "Found ${detected.first.size} target face(s) and ${detected.second.size} source face(s). Select faces below."
                                                 }
                                             }
-
                                         } catch (e: Exception) {
                                             message =
                                                 "Face detection failed: ${e.message ?: "Unknown error"}"
@@ -622,7 +643,6 @@ private fun FaceFusionApp() {
                                     } else if (selectedTargetFaces.isEmpty()) {
                                         message = "Select at least one target face."
                                     } else {
-
                                         scope.launch {
                                             busy = true
                                             resultBitmap = null
@@ -648,7 +668,6 @@ private fun FaceFusionApp() {
                                                 } else {
                                                     message = processed.message
                                                 }
-
                                             } catch (e: Exception) {
                                                 message =
                                                     "Face swap failed: ${e.message ?: "Unknown error"}"
@@ -674,10 +693,7 @@ private fun FaceFusionApp() {
                                         strokeWidth = 2.dp
                                     )
                                 } else {
-                                    Icon(
-                                        Icons.Default.AutoAwesome,
-                                        null
-                                    )
+                                    Icon(Icons.Default.AutoAwesome, null)
                                 }
 
                                 Spacer(Modifier.width(8.dp))
@@ -694,10 +710,7 @@ private fun FaceFusionApp() {
                             Surface(
                                 color = Panel,
                                 shape = RoundedCornerShape(20.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    BorderDark
-                                )
+                                border = BorderStroke(1.dp, BorderDark)
                             ) {
                                 Column(
                                     Modifier.padding(14.dp),
@@ -732,19 +745,15 @@ private fun FaceFusionApp() {
                                             if (bitmap != null) {
                                                 scope.launch {
                                                     busy = true
-
                                                     val path = withContext(Dispatchers.IO) {
                                                         saveResult(context, bitmap)
                                                     }
-
                                                     resultPath = path
-
                                                     message = if (path != null) {
                                                         "Result saved: $path"
                                                     } else {
                                                         "Could not save result."
                                                     }
-
                                                     busy = false
                                                 }
                                             }
@@ -865,7 +874,8 @@ private fun FaceFusionApp() {
                                     selectedSourceFace = selected.firstOrNull() ?: -1
                                 }
                             )
-                                                        Text(
+
+                            Text(
                                 if (selectedSourceFace >= 0) {
                                     "Source face ${selectedSourceFace + 1} selected."
                                 } else {
@@ -876,44 +886,79 @@ private fun FaceFusionApp() {
                             )
                         }
 
-                        Surface(
-                            color = Panel,
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Column(
-                                Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    "Video trim range",
-                                    fontWeight = FontWeight.Bold
-                                )
+                        VideoTrimPreview(
+                            context = context,
+                            videoUri = videoUri,
+                            durationMs = videoDurationMs,
+                            trimStartPercent = trimStart,
+                            trimEndPercent = trimEnd,
+                            onTrimChanged = { start, end ->
+                                trimStart = start
+                                trimEnd = end
+                                swappedVideoPreview = null
+                            },
+                            swappedPreview = swappedVideoPreview,
+                            busy = busy,
+                            onPreviewSwap = { frame ->
+                                val selectedSource = sourceBitmap
+                                val selectedFace = selectedSourceFace
 
-                                RangeSlider(
-                                    value = trimStart..trimEnd,
-                                    onValueChange = {
-                                        trimStart = it.start
-                                        trimEnd = it.endInclusive
-                                    },
-                                    valueRange = 0f..100f,
-                                    enabled = videoUri != null && !busy
-                                )
+                                if (selectedSource == null) {
+                                    message = "Select and detect a source face first."
+                                } else if (selectedFace !in sourceFaces.indices) {
+                                    message = "Select one source face first."
+                                } else {
+                                    scope.launch {
+                                        busy = true
+                                        swappedVideoPreview = null
+                                        message = "Generating single-frame AI preview..."
 
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("Start ${trimStart.toInt()}%", color = Muted)
-                                    Text("End ${trimEnd.toInt()}%", color = Muted)
+                                        try {
+                                            val result = withContext(Dispatchers.IO) {
+                                                val loaded = processor.load()
+
+                                                if (!loaded.success) {
+                                                    FaceSwapProcessor.ProcessingResult(
+                                                        false,
+                                                        message = loaded.message
+                                                    )
+                                                } else {
+                                                    val prepared =
+                                                        processor.prepareVideoSource(
+                                                            selectedSource,
+                                                            selectedFace
+                                                        )
+
+                                                    if (!prepared.success) {
+                                                        prepared
+                                                    } else {
+                                                        processor.processVideoFrame(frame)
+                                                    }
+                                                }
+                                            }
+
+                                            if (
+                                                result.success &&
+                                                result.bitmap != null
+                                            ) {
+                                                swappedVideoPreview = result.bitmap
+                                                message = "Single-frame face swap preview ready."
+                                            } else {
+                                                message = result.message
+                                            }
+                                        } catch (e: Exception) {
+                                            message =
+                                                "Preview failed: ${e.message ?: "Unknown error"}"
+                                        } finally {
+                                            withContext(Dispatchers.IO) {
+                                                processor.clearVideoSource()
+                                            }
+                                            busy = false
+                                        }
+                                    }
                                 }
-
-                                Text(
-                                    "Choose the portion of the video to process.",
-                                    color = Muted,
-                                    fontSize = 11.sp
-                                )
                             }
-                        }
+                        )
 
                         Button(
                             onClick = {
@@ -952,14 +997,17 @@ private fun FaceFusionApp() {
                                                 )
                                             }
 
-                                            if (result.success && result.outputPath != null) {
+                                            if (
+                                                result.success &&
+                                                result.outputPath != null
+                                            ) {
                                                 videoOutputPath = result.outputPath
                                                 videoProgress = 100
-                                                message = "Video completed. ${result.processedFrames} frames processed."
+                                                message =
+                                                    "Video completed. ${result.processedFrames} frames processed."
                                             } else {
                                                 message = result.message
                                             }
-
                                         } catch (e: Exception) {
                                             message =
                                                 "Video processing failed: ${e.message ?: "Unknown error"}"
@@ -972,7 +1020,8 @@ private fun FaceFusionApp() {
                             enabled = !busy &&
                                 videoUri != null &&
                                 sourceBitmap != null &&
-                                selectedSourceFace in sourceFaces.indices,
+                                selectedSourceFace in sourceFaces.indices &&
+                                videoDurationMs > 0L,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(56.dp),
@@ -994,7 +1043,11 @@ private fun FaceFusionApp() {
                             )
 
                             Text(
-                                "Processing video: $videoProgress%",
+                                if (videoProgress > 0) {
+                                    "Processing video: $videoProgress%"
+                                } else {
+                                    message
+                                },
                                 color = Muted,
                                 fontSize = 12.sp
                             )
@@ -1058,10 +1111,7 @@ private fun FaceFusionApp() {
                     Surface(
                         color = Panel,
                         shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            BorderDark
-                        )
+                        border = BorderStroke(1.dp, BorderDark)
                     ) {
                         Column(Modifier.padding(14.dp)) {
                             Row(
@@ -1269,7 +1319,8 @@ private fun FaceFusionApp() {
                 }
             )
         }
-                if (settingsDialog) {
+
+        if (settingsDialog) {
             AlertDialog(
                 onDismissRequest = {
                     settingsDialog = false
@@ -1295,7 +1346,6 @@ private fun FaceFusionApp() {
         }
     }
 }
-
 @Composable
 private fun FaceSelectionSection(
     title: String,
@@ -1333,7 +1383,6 @@ private fun FaceSelectionSection(
                     color = Muted
                 )
             } else {
-
                 Text(
                     "${faces.size} face(s) detected. Tap a face to ${
                         if (multiple) "select or deselect" else "choose"
@@ -1346,7 +1395,6 @@ private fun FaceSelectionSection(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(faces) { index, face ->
-
                         val selected = index in selectedIndices
 
                         Column(
@@ -1523,7 +1571,6 @@ private fun saveResult(
         }
 
         file.absolutePath
-
     } catch (_: Exception) {
         null
     }
