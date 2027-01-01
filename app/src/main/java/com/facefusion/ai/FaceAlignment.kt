@@ -30,12 +30,6 @@ object FaceAlignment {
         }
     }
 
-    /**
-     * Aligns a face using five facial landmarks.
-     *
-     * Input landmarks must be ordered:
-     * left eye, right eye, nose, left mouth, right mouth.
-     */
     fun align(
         source: Bitmap,
         landmarks: List<FaceDetector.Point>,
@@ -69,18 +63,15 @@ object FaceAlignment {
                 Paint.FILTER_BITMAP_FLAG
         )
 
-        canvas.drawBitmap(
-            source,
-            transform,
-            paint
-        )
+        canvas.drawBitmap(source, transform, paint)
 
         return output
     }
 
     /**
-     * Pastes an aligned swapped face back into the original image.
-     * A feathered alpha mask reduces visible square edges.
+     * Pastes the swapped face back into the original.
+     * The target mouth is preserved using the two mouth
+     * corner landmarks, with a feathered transition.
      */
     fun pasteBack(
         original: Bitmap,
@@ -92,8 +83,10 @@ object FaceAlignment {
             "Exactly five target landmarks are required."
         }
 
-        require(swappedFace.width == 128 &&
-                swappedFace.height == 128) {
+        require(
+            swappedFace.width == 128 &&
+            swappedFace.height == 128
+        ) {
             "Swapped face must be 128x128."
         }
 
@@ -102,7 +95,10 @@ object FaceAlignment {
             true
         )
 
-        val maskedFace = createFeatheredFace(swappedFace)
+        val maskedFace = createFeatheredFace(
+            swappedFace,
+            preserveMouth = true
+        )
 
         try {
             val destination = template(128)
@@ -136,12 +132,15 @@ object FaceAlignment {
     }
 
     /**
-     * Creates a feathered elliptical alpha mask.
-     * The central face remains opaque while the outer
-     * boundary gradually becomes transparent.
+     * Creates a feathered face mask.
+     *
+     * When preserveMouth is enabled, the central mouth
+     * region remains transparent so the original target
+     * mouth is visible underneath the swapped face.
      */
     private fun createFeatheredFace(
-        source: Bitmap
+        source: Bitmap,
+        preserveMouth: Boolean
     ): Bitmap {
 
         val width = source.width
@@ -165,6 +164,22 @@ object FaceAlignment {
         val radiusX = width * 0.49f
         val radiusY = height * 0.53f
 
+        // ArcFace template mouth-corner positions scaled to 128.
+        val mouthLeftX = 41.5493f * (128f / 112f)
+        val mouthLeftY = 92.3655f * (128f / 112f)
+
+        val mouthRightX = 70.7299f * (128f / 112f)
+        val mouthRightY = 92.2041f * (128f / 112f)
+
+        val mouthCenterX = (mouthLeftX + mouthRightX) / 2f
+        val mouthCenterY = (mouthLeftY + mouthRightY) / 2f
+
+        val mouthHalfWidth =
+            kotlin.math.abs(mouthRightX - mouthLeftX) / 2f
+
+        val mouthRadiusX = mouthHalfWidth * 1.12f
+        val mouthRadiusY = mouthHalfWidth * 0.72f
+
         for (y in 0 until height) {
             for (x in 0 until width) {
 
@@ -177,7 +192,7 @@ object FaceAlignment {
                     dx * dx + dy * dy
                 )
 
-                val alphaFactor = when {
+                val faceAlpha = when {
                     distance <= 0.72f -> 1f
                     distance >= 1f -> 0f
                     else -> {
@@ -187,9 +202,40 @@ object FaceAlignment {
                     }
                 }
 
-                val pixel = pixels[index]
+                var alphaFactor = faceAlpha
 
-                val originalAlpha = (pixel ushr 24) and 0xFF
+                if (preserveMouth) {
+
+                    val mouthDx =
+                        (x - mouthCenterX) / mouthRadiusX
+
+                    val mouthDy =
+                        (y - mouthCenterY) / mouthRadiusY
+
+                    val mouthDistance = sqrt(
+                        mouthDx * mouthDx +
+                            mouthDy * mouthDy
+                    )
+
+                    // Transparent over the target mouth.
+                    // Feather the boundary to reduce visible seams.
+                    val mouthAlpha = when {
+                        mouthDistance <= 0.90f -> 0f
+                        mouthDistance >= 1.45f -> 1f
+                        else -> {
+                            val t =
+                                (mouthDistance - 0.90f) / 0.55f
+
+                            t * t * (3f - 2f * t)
+                        }
+                    }
+
+                    alphaFactor *= mouthAlpha
+                }
+
+                val pixel = pixels[index]
+                val originalAlpha =
+                    (pixel ushr 24) and 0xFF
 
                 val newAlpha = (
                     originalAlpha * alphaFactor
@@ -220,12 +266,6 @@ object FaceAlignment {
         return result
     }
 
-    /**
-     * Calculates a similarity transform:
-     *
-     * x' = a*x - b*y + tx
-     * y' = b*x + a*y + ty
-     */
     private fun estimateTransform(
         sourcePoints: List<FaceDetector.Point>,
         destinationPoints: Array<FloatArray>
