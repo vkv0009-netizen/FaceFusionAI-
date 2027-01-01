@@ -116,7 +116,7 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
     }
 
     /**
-     * Existing photo-processing method.
+     * Process a photo using the selected source and target faces.
      */
     fun processPhoto(
         targetPhoto: Bitmap,
@@ -175,15 +175,13 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
-            val sourceAligned = FaceAlignment.align(
+            alignedSource = FaceAlignment.align(
                 sourcePhoto,
                 sourceFaces[sourceFaceIndex].landmarks,
                 112
             )
 
-            alignedSource = sourceAligned
-
-            val embedding = embedder.getEmbedding(sourceAligned)
+            val embedding = embedder.getEmbedding(alignedSource)
 
             return swapUsingEmbedding(
                 targetPhoto,
@@ -209,7 +207,6 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
 
     /**
      * Prepare the source identity once before video processing.
-     * Call this once, not once per frame.
      */
     @Synchronized
     fun prepareVideoSource(
@@ -273,10 +270,19 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
     }
 
     /**
-     * Process one video frame using the cached source embedding.
-     * All faces detected in this frame are swapped.
+     * Process one video frame.
+     *
+     * selectedTargetFaceIndices:
+     * - null = swap every detected face (existing behaviour).
+     * - empty set = do not swap any face.
+     * - non-empty set = swap only the specified detected faces.
+     *
+     * Indices refer to the detector's results for THIS frame.
      */
-    fun processVideoFrame(frame: Bitmap): ProcessingResult {
+    fun processVideoFrame(
+        frame: Bitmap,
+        selectedTargetFaceIndices: Set<Int>? = null
+    ): ProcessingResult {
 
         if (!isReady()) {
             return ProcessingResult(
@@ -302,10 +308,28 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
                 )
             }
 
+            val indicesToSwap = selectedTargetFaceIndices
+                ?: targetFaces.indices.toSet()
+
+            if (indicesToSwap.isEmpty()) {
+                return ProcessingResult(
+                    true,
+                    frame.copy(Bitmap.Config.ARGB_8888, false),
+                    "No target faces selected. Original frame retained."
+                )
+            }
+
+            if (indicesToSwap.any { it !in targetFaces.indices }) {
+                return ProcessingResult(
+                    false,
+                    message = "Invalid video target face selection."
+                )
+            }
+
             swapUsingEmbedding(
                 frame,
                 targetFaces,
-                targetFaces.indices.toSet(),
+                indicesToSwap,
                 embedding
             )
 
@@ -340,6 +364,13 @@ class FaceSwapProcessor(context: Context) : AutoCloseable {
             working = initial
 
             for (index in selectedIndices.sorted()) {
+
+                if (index !in targetFaces.indices) {
+                    return ProcessingResult(
+                        false,
+                        message = "Invalid target face index."
+                    )
+                }
 
                 val face = targetFaces[index]
 
