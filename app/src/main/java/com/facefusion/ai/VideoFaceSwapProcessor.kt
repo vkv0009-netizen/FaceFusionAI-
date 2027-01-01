@@ -13,14 +13,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
-import kotlin.math.min
 
-/**
- * Video face-swap export engine.
- *
- * Decodes source frames, applies the existing ONNX face-swap
- * processor, encodes MP4 video and copies the original audio track.
- */
 class VideoFaceSwapProcessor(
     private val context: Context,
     private val faceProcessor: FaceSwapProcessor
@@ -54,6 +47,7 @@ class VideoFaceSwapProcessor(
         var extractor: MediaExtractor? = null
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
+        var firstFrame: Bitmap? = null
 
         var muxerStarted = false
         var videoTrackIndex = -1
@@ -61,8 +55,15 @@ class VideoFaceSwapProcessor(
         var processedFrames = 0
 
         try {
-            val loaded = faceProcessor.load()
+            require(
+                trimStartPercent in 0f..100f &&
+                trimEndPercent in 0f..100f &&
+                trimStartPercent < trimEndPercent
+            ) {
+                "Invalid video trim range."
+            }
 
+            val loaded = faceProcessor.load()
             if (!loaded.success) {
                 return ExportResult(false, message = loaded.message)
             }
@@ -71,7 +72,6 @@ class VideoFaceSwapProcessor(
                 sourcePhoto,
                 sourceFaceIndex
             )
-
             if (!prepared.success) {
                 return ExportResult(false, message = prepared.message)
             }
@@ -91,11 +91,11 @@ class VideoFaceSwapProcessor(
             }
 
             val startMs = (
-                durationMs * trimStartPercent.coerceIn(0f, 99f) / 100f
+                durationMs * trimStartPercent / 100f
             ).toLong()
 
             val endMs = (
-                durationMs * trimEndPercent.coerceIn(1f, 100f) / 100f
+                durationMs * trimEndPercent / 100f
             ).toLong()
 
             if (endMs <= startMs) {
@@ -105,7 +105,7 @@ class VideoFaceSwapProcessor(
                 )
             }
 
-            val firstFrame = retriever.getFrameAtTime(
+            firstFrame = retriever.getFrameAtTime(
                 startMs * 1000L,
                 MediaMetadataRetriever.OPTION_CLOSEST
             ) ?: return ExportResult(
@@ -113,11 +113,10 @@ class VideoFaceSwapProcessor(
                 message = "Could not decode the first video frame."
             )
 
-            val width = firstFrame.width and -2
-            val height = firstFrame.height and -2
+            val width = firstFrame!!.width and -2
+            val height = firstFrame!!.height and -2
 
             if (width < 2 || height < 2) {
-                firstFrame.recycle()
                 return ExportResult(
                     false,
                     message = "Unsupported video dimensions."
@@ -129,8 +128,11 @@ class VideoFaceSwapProcessor(
                 "FaceFusion"
             )
 
-            if (!outputDirectory.exists()) {
-                outputDirectory.mkdirs()
+            if (!outputDirectory.exists() && !outputDirectory.mkdirs()) {
+                return ExportResult(
+                    false,
+                    message = "Could not create output folder."
+                )
             }
 
             val outputFile = File(
@@ -138,11 +140,51 @@ class VideoFaceSwapProcessor(
                 "FaceFusion_Video_${System.currentTimeMillis()}.mp4"
             )
 
-            val frameRate = 15
-            val frameDurationUs = 1_000_000L / frameRate
-            val bitRate = max(4_000_000, width * height * 5)
+            // Read the source frame-rate metadata and use a safe
+            // output rate supported by ordinary Android encoders.
+            extractor = MediaExtractor()
+            extractor.setDataSource(context, videoUri, null)
 
-            val format = MediaFormat.createVideoFormat(
+            var audioSourceTrack = -1
+            var audioTrackFormat: MediaFormat? = null
+            var sourceFrameRate = 24
+
+            for (i in 0 until extractor.trackCount) {
+                val trackFormat = extractor.getTrackFormat(i)
+                val mime = trackFormat.getString(
+                    MediaFormat.KEY_MIME
+                ) ?: continue
+
+                if (mime.startsWith("video/")) {
+                    if (trackFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                        sourceFrameRate = trackFormat.getInteger(
+                            MediaFormat.KEY_FRAME_RATE
+                        )
+                    }
+                }
+
+                if (mime.startsWith("audio/")) {
+                    audioSourceTrack = i
+                    audioTrackFormat = trackFormat
+                }
+            }
+
+            val frameRate = sourceFrameRate.coerceIn(12, 30)
+            val frameDurationUs = 1_000_000L / frameRate
+            val totalDurationUs = (endMs - startMs) * 1000L
+            val totalFrames = max(
+                1L,
+                (totalDurationUs + frameDurationUs - 1L) /
+                    frameDurationUs
+            )
+
+            val bitRate = max(
+                2_000_000,
+                (width.toLong() * height * frameRate * 0.12)
+                    .toInt()
+            )
+
+            val videoFormat = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC,
                 width,
                 height
@@ -161,12 +203,11 @@ class VideoFaceSwapProcessor(
             )
 
             encoder.configure(
-                format,
+                videoFormat,
                 null,
                 null,
                 MediaCodec.CONFIGURE_FLAG_ENCODE
             )
-
             encoder.start()
 
             muxer = MediaMuxer(
@@ -174,46 +215,24 @@ class VideoFaceSwapProcessor(
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
 
-            extractor = MediaExtractor()
-            extractor.setDataSource(context, videoUri, null)
-
-            var audioSourceTrack = -1
-            var audioFormat: MediaFormat? = null
-
-            for (i in 0 until extractor.trackCount) {
-                val trackFormat = extractor.getTrackFormat(i)
-                val mime = trackFormat.getString(
-                    MediaFormat.KEY_MIME
-                ) ?: continue
-
-                if (mime.startsWith("audio/")) {
-                    audioSourceTrack = i
-                    audioFormat = trackFormat
-                    break
-                }
-            }
-
-            val audioExtractor = extractor
-            val audioTrackFormat = audioFormat
-
             if (audioSourceTrack >= 0 && audioTrackFormat != null) {
                 audioTrackIndex = muxer.addTrack(audioTrackFormat)
             }
 
             val bufferInfo = MediaCodec.BufferInfo()
-
             var encoderFinished = false
             var frameIndex = 0L
 
-            val totalFrames = max(
-                1L,
-                ((endMs - startMs) * frameRate / 1000L)
-            )
+            // Cache the last successfully processed frame. If an
+            // occasional retriever read fails, repeat that frame
+            // instead of inserting an empty video sample.
+            var lastYuv: ByteArray? = null
 
             while (!encoderFinished) {
-
                 if (cancelled.get()) {
-                    throw InterruptedException("Video processing cancelled.")
+                    throw InterruptedException(
+                        "Video processing cancelled."
+                    )
                 }
 
                 val inputIndex = encoder.dequeueInputBuffer(10_000)
@@ -226,86 +245,82 @@ class VideoFaceSwapProcessor(
 
                     inputBuffer.clear()
 
-                    val timestampUs = frameIndex * frameDurationUs
-                    val sourceTimeMs = startMs +
-                        timestampUs / 1000L
-
-                    if (
-                        sourceTimeMs >= endMs ||
-                        frameIndex >= totalFrames
-                    ) {
+                    if (frameIndex >= totalFrames) {
                         encoder.queueInputBuffer(
                             inputIndex,
                             0,
                             0,
-                            timestampUs,
+                            frameIndex * frameDurationUs,
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM
                         )
                     } else {
+                        val timestampUs = frameIndex * frameDurationUs
+                        val sourceTimeMs = startMs + timestampUs / 1000L
 
-                        val frame = if (frameIndex == 0L) {
-                            firstFrame
-                        } else {
-                            retriever.getFrameAtTime(
-                                sourceTimeMs * 1000L,
-                                MediaMetadataRetriever.OPTION_CLOSEST
-                            )
-                        }
+                        var frame: Bitmap? = null
+                        var scaled: Bitmap? = null
+                        var outputBitmap: Bitmap? = null
 
-                        if (frame == null) {
-                            encoder.queueInputBuffer(
-                                inputIndex,
-                                0,
-                                0,
-                                timestampUs,
-                                0
-                            )
-                        } else {
-                            val scaled = if (
-                                frame.width != width ||
-                                frame.height != height
-                            ) {
-                                Bitmap.createScaledBitmap(
-                                    frame,
-                                    width,
-                                    height,
-                                    true
+                        try {
+                            frame = if (frameIndex == 0L) {
+                                firstFrame
+                            } else {
+                                retriever.getFrameAtTime(
+                                    sourceTimeMs * 1000L,
+                                    MediaMetadataRetriever.OPTION_CLOSEST
+                                )
+                            }
+
+                            val yuv: ByteArray
+
+                            if (frame == null) {
+                                // Do not queue an empty sample. Keep the
+                                // video continuous with the previous frame.
+                                yuv = lastYuv ?: throw IllegalStateException(
+                                    "A video frame could not be decoded."
                                 )
                             } else {
-                                frame
-                            }
+                                scaled = if (
+                                    frame.width != width ||
+                                    frame.height != height
+                                ) {
+                                    Bitmap.createScaledBitmap(
+                                        frame,
+                                        width,
+                                        height,
+                                        true
+                                    )
+                                } else {
+                                    frame
+                                }
 
-                            val swapped = faceProcessor.processVideoFrame(
-                                scaled
-                            )
+                                val swapped =
+                                    faceProcessor.processVideoFrame(scaled)
 
-                            if (!swapped.success) {
-                                if (scaled !== frame) scaled.recycle()
-                                if (frame !== firstFrame) frame.recycle()
+                                if (!swapped.success) {
+                                    throw IllegalStateException(
+                                        swapped.message
+                                    )
+                                }
 
-                                throw IllegalStateException(
-                                    swapped.message
+                                outputBitmap = swapped.bitmap
+                                    ?: throw IllegalStateException(
+                                        "Frame processor returned no bitmap."
+                                    )
+
+                                yuv = bitmapToNv12(
+                                    outputBitmap,
+                                    width,
+                                    height
                                 )
+
+                                lastYuv = yuv
+                                processedFrames++
                             }
-
-                            val outputBitmap = swapped.bitmap
-                                ?: throw IllegalStateException(
-                                    "Frame processor returned no bitmap."
-                                )
-
-                            val yuv = bitmapToNv12(
-                                outputBitmap,
-                                width,
-                                height
-                            )
 
                             if (yuv.size > inputBuffer.remaining()) {
-                                outputBitmap.recycle()
-                                if (scaled !== frame) scaled.recycle()
-                                if (frame !== firstFrame) frame.recycle()
-
                                 throw IllegalStateException(
-                                    "Video encoder input buffer is too small."
+                                    "Encoder input buffer is too small."
                                 )
                             }
 
@@ -319,22 +334,34 @@ class VideoFaceSwapProcessor(
                                 0
                             )
 
-                            outputBitmap.recycle()
-
-                            if (scaled !== frame) scaled.recycle()
-                            if (frame !== firstFrame) frame.recycle()
-
-                            processedFrames++
                             onProgress(
-                                ((processedFrames * 100L) /
+                                ((frameIndex + 1L) * 100L /
                                     totalFrames).toInt().coerceIn(0, 99)
                             )
+
+                        } finally {
+                            outputBitmap?.recycle()
+
+                            if (
+                                scaled != null &&
+                                scaled !== frame
+                            ) {
+                                scaled.recycle()
+                            }
+
+                            if (
+                                frame != null &&
+                                frame !== firstFrame
+                            ) {
+                                frame.recycle()
+                            }
                         }
                     }
 
                     frameIndex++
                 }
 
+                // Drain all available encoded output after each input.
                 while (true) {
                     val outputIndex = encoder.dequeueOutputBuffer(
                         bufferInfo,
@@ -349,7 +376,7 @@ class VideoFaceSwapProcessor(
                         outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (muxerStarted) {
                                 throw IllegalStateException(
-                                    "Encoder output format changed unexpectedly."
+                                    "Encoder format changed unexpectedly."
                                 )
                             }
 
@@ -362,9 +389,8 @@ class VideoFaceSwapProcessor(
                         }
 
                         outputIndex >= 0 -> {
-                            val outputBuffer = encoder.getOutputBuffer(
-                                outputIndex
-                            )
+                            val outputBuffer =
+                                encoder.getOutputBuffer(outputIndex)
 
                             if (
                                 bufferInfo.flags and
@@ -378,9 +404,7 @@ class VideoFaceSwapProcessor(
                                 outputBuffer != null &&
                                 muxerStarted
                             ) {
-                                outputBuffer.position(
-                                    bufferInfo.offset
-                                )
+                                outputBuffer.position(bufferInfo.offset)
                                 outputBuffer.limit(
                                     bufferInfo.offset + bufferInfo.size
                                 )
@@ -392,20 +416,23 @@ class VideoFaceSwapProcessor(
                                 )
                             }
 
-                            encoderFinished =
+                            val endOfStream =
                                 bufferInfo.flags and
-                                MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
 
                             encoder.releaseOutputBuffer(
                                 outputIndex,
                                 false
                             )
+
+                            if (endOfStream) {
+                                encoderFinished = true
+                                break
+                            }
                         }
                     }
                 }
             }
-
-            firstFrame.recycle()
 
             if (!muxerStarted) {
                 throw IllegalStateException(
@@ -413,20 +440,19 @@ class VideoFaceSwapProcessor(
                 )
             }
 
-            // Copy the original audio samples into the exported MP4.
+            // Copy original audio without re-encoding it.
             if (audioSourceTrack >= 0 && audioTrackIndex >= 0) {
-                audioExtractor.selectTrack(audioSourceTrack)
+                extractor.selectTrack(audioSourceTrack)
 
-                audioExtractor.seekTo(
+                extractor.seekTo(
                     startMs * 1000L,
                     MediaExtractor.SEEK_TO_CLOSEST_SYNC
                 )
 
-                val audioBuffer = ByteBuffer.allocate(
-                    1024 * 1024
-                )
-
+                val audioBuffer = ByteBuffer.allocate(2 * 1024 * 1024)
                 val audioInfo = MediaCodec.BufferInfo()
+                val trimStartUs = startMs * 1000L
+                val trimEndUs = endMs * 1000L
 
                 while (true) {
                     if (cancelled.get()) {
@@ -435,18 +461,19 @@ class VideoFaceSwapProcessor(
                         )
                     }
 
-                    audioBuffer.clear()
-
-                    val sampleTime = audioExtractor.sampleTime
-
-                    if (
-                        sampleTime < 0L ||
-                        sampleTime >= endMs * 1000L
-                    ) {
+                    val sampleTime = extractor.sampleTime
+                    if (sampleTime < 0L || sampleTime >= trimEndUs) {
                         break
                     }
 
-                    val size = audioExtractor.readSampleData(
+                    if (sampleTime < trimStartUs) {
+                        if (!extractor.advance()) break
+                        continue
+                    }
+
+                    audioBuffer.clear()
+
+                    val size = extractor.readSampleData(
                         audioBuffer,
                         0
                     )
@@ -456,8 +483,8 @@ class VideoFaceSwapProcessor(
                     audioInfo.set(
                         0,
                         size,
-                        max(0L, sampleTime - startMs * 1000L),
-                        audioExtractor.sampleFlags
+                        sampleTime - trimStartUs,
+                        extractor.sampleFlags
                     )
 
                     muxer.writeSampleData(
@@ -466,28 +493,28 @@ class VideoFaceSwapProcessor(
                         audioInfo
                     )
 
-                    if (!audioExtractor.advance()) break
+                    if (!extractor.advance()) break
                 }
             }
 
             onProgress(100)
 
-            return ExportResult(
+            ExportResult(
                 true,
                 outputFile.absolutePath,
-                "Video export completed.",
+                "Video export completed. $processedFrames frames processed.",
                 processedFrames
             )
 
         } catch (e: InterruptedException) {
-            return ExportResult(
+            ExportResult(
                 false,
                 message = e.message ?: "Processing cancelled.",
                 processedFrames = processedFrames
             )
 
         } catch (e: Exception) {
-            return ExportResult(
+            ExportResult(
                 false,
                 message = "Video export failed: ${
                     e.message ?: e.javaClass.simpleName
@@ -496,6 +523,11 @@ class VideoFaceSwapProcessor(
             )
 
         } finally {
+            try {
+                firstFrame?.recycle()
+            } catch (_: Exception) {
+            }
+
             try {
                 retriever?.release()
             } catch (_: Exception) {
@@ -530,9 +562,6 @@ class VideoFaceSwapProcessor(
         }
     }
 
-    /**
-     * Converts ARGB pixels into NV12 YUV420 semi-planar data.
-     */
     private fun bitmapToNv12(
         bitmap: Bitmap,
         width: Int,
